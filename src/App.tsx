@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useEditorStore } from "./state/editorStore";
+import { parseOpacityDigitKey, stepBrushHardness, stepBrushSize } from "./core/bitmapEngine";
 import { usePanelLayout } from "./state/panelLayout";
 import { TopBar } from "./components/TopBar";
 import { ToolRail } from "./components/ToolRail";
@@ -46,6 +47,7 @@ export const App: React.FC = () => {
   }, []);
   const panelLayout = usePanelLayout();
   const [spacePanning, setSpacePanning] = useState(false);
+  const opacityDigitRef = useRef<{ digit: number | null; time: number }>({ digit: null, time: 0 });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const viewportElRef = useRef<HTMLDivElement | null>(null);
 
@@ -228,6 +230,11 @@ export const App: React.FC = () => {
       }
       if (mod && key === "d") {
         e.preventDefault();
+        if (store.studioMode === "bitmap" && store.bitmapSelection?.bounds) {
+          store.clearBitmapSelection();
+          store.showBitmapHud("Deselected");
+          return;
+        }
         store.transformAgain();
         return;
       }
@@ -277,9 +284,80 @@ export const App: React.FC = () => {
           if (key === "b") { store.setActiveBitmapTool("bitmap-brush"); return; }
           if (key === "e") { store.setActiveBitmapTool("bitmap-eraser"); return; }
           if (key === "k") { store.setActiveBitmapTool("bitmap-fill"); return; }
+          if (key === "l") { store.setActiveBitmapTool("bitmap-lasso"); return; }
+          if (key === "w") { store.setActiveBitmapTool("bitmap-wand"); return; }
           if (key === "v") { store.setActiveBitmapTool("bitmap-move"); return; }
           if (key === "i") { store.setActiveBitmapTool("bitmap-eyedropper"); return; }
           if (key === "x") { store.swapFillStroke(); return; }
+
+          // [ / ] for adaptive Brush/Eraser size, Shift+[ / Shift+] for hardness (bare brackets, !mod)
+          if (
+            !e.altKey &&
+            (e.code === "BracketLeft" ||
+              e.code === "BracketRight" ||
+              e.key === "[" ||
+              e.key === "]" ||
+              e.key === "{" ||
+              e.key === "}")
+          ) {
+            e.preventDefault();
+            const dir: 1 | -1 =
+              e.code === "BracketRight" || e.key === "]" || e.key === "}" ? 1 : -1;
+            const isEraser = store.activeBitmapTool === "bitmap-eraser";
+            if (e.shiftKey) {
+              if (isEraser) {
+                const nextH = stepBrushHardness(store.bitmapEraser.hardness, dir);
+                store.setBitmapEraser((er) => ({ ...er, hardness: nextH }));
+                store.showBitmapHud(`Eraser Hardness: ${Math.round(nextH * 100)}%`);
+              } else {
+                const nextH = stepBrushHardness(store.bitmapBrush.hardness, dir);
+                store.setBitmapBrush((b) => ({ ...b, hardness: nextH }));
+                store.showBitmapHud(`Brush Hardness: ${Math.round(nextH * 100)}%`);
+              }
+            } else {
+              if (isEraser) {
+                const nextS = stepBrushSize(store.bitmapEraser.size, dir);
+                store.setBitmapEraser((er) => ({ ...er, size: nextS }));
+                store.showBitmapHud(`Eraser Size: ${nextS} px`);
+              } else {
+                const nextS = stepBrushSize(store.bitmapBrush.size, dir);
+                store.setBitmapBrush((b) => ({ ...b, size: nextS }));
+                store.showBitmapHud(`Brush Size: ${nextS} px`);
+              }
+            }
+            return;
+          }
+
+          // Number keys 1..9, 0 (and rapid two-digit entry) for Brush/Eraser opacity
+          if (!e.altKey && !e.shiftKey && /^[0-9]$/.test(e.key)) {
+            e.preventDefault();
+            const digit = Number(e.key);
+            const now = performance.now();
+            const parsed = parseOpacityDigitKey(
+              digit,
+              opacityDigitRef.current.digit,
+              opacityDigitRef.current.time,
+              now
+            );
+            opacityDigitRef.current = { digit: parsed.nextPrevDigit, time: parsed.nextTimestamp };
+            const pct = Math.round(parsed.opacity * 100);
+            if (store.activeBitmapTool === "bitmap-eraser") {
+              store.setBitmapEraser((er) => ({ ...er, opacity: parsed.opacity }));
+              store.showBitmapHud(`Eraser Opacity: ${pct}%`);
+            } else {
+              store.setBitmapBrush((b) => ({ ...b, opacity: parsed.opacity }));
+              store.showBitmapHud(`Opacity: ${pct}%`);
+            }
+            return;
+          }
+
+          if (e.key === "Delete" || e.key === "Backspace") {
+            if (store.bitmapSelection?.bounds) {
+              e.preventDefault();
+              store.clearSelectedBitmapPixels();
+              return;
+            }
+          }
         }
         if (key === "v") store.setActiveTool("select");
         else if (key === "a") store.setActiveTool("directSelect");

@@ -1,6 +1,58 @@
 import { propsEqualIgnoringViewport } from "./memoCompare";
 import React, { useEffect, useRef, useState } from "react";
 import type { EditorStore } from "../state/editorStore";
+import { BITMAP_BRUSH_PRESETS } from "../core/bitmapEngine";
+import type { BitmapBrushPresetId, BitmapPressureCurve, BitmapSymmetryMode } from "../types/document";
+
+const BrushPresetThumb: React.FC<{ presetId: BitmapBrushPresetId }> = ({ presetId }) => {
+  switch (presetId) {
+    case "hard-round":
+      return (
+        <svg viewBox="0 0 36 16" width="32" height="14" aria-hidden="true">
+          <path d="M5 11 C12 4, 24 12, 31 5" fill="none" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" />
+        </svg>
+      );
+    case "soft-airbrush":
+      return (
+        <svg viewBox="0 0 36 16" width="32" height="14" aria-hidden="true">
+          <path d="M5 11 C12 4, 24 12, 31 5" fill="none" stroke="currentColor" strokeWidth="7.5" strokeLinecap="round" opacity="0.22" />
+          <path d="M5 11 C12 4, 24 12, 31 5" fill="none" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" opacity="0.55" />
+          <path d="M5 11 C12 4, 24 12, 31 5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" opacity="0.95" />
+        </svg>
+      );
+    case "inking-pen":
+      return (
+        <svg viewBox="0 0 36 16" width="32" height="14" aria-hidden="true">
+          <path d="M4 11 C11 5, 22 10, 32 5 C24 12, 12 8, 4 11 Z" fill="currentColor" />
+        </svg>
+      );
+    case "flat-chisel":
+      return (
+        <svg viewBox="0 0 36 16" width="32" height="14" aria-hidden="true">
+          <path d="M6 12 L15 4 L23 11 L30 4" fill="none" stroke="currentColor" strokeWidth="4.5" strokeLinecap="butt" strokeLinejoin="bevel" />
+        </svg>
+      );
+    case "textured-charcoal":
+      return (
+        <svg viewBox="0 0 36 16" width="32" height="14" aria-hidden="true">
+          <path d="M5 11 C12 5, 24 11, 31 5" fill="none" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" strokeDasharray="1.8 1.4" opacity="0.85" />
+          <path d="M6 10 C13 6, 23 10, 30 6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeDasharray="0.9 1.7" />
+        </svg>
+      );
+    case "pixel-sharp":
+      return (
+        <svg viewBox="0 0 36 16" width="32" height="14" aria-hidden="true">
+          <rect x="4" y="10" width="4" height="4" fill="currentColor" />
+          <rect x="8" y="8" width="4" height="4" fill="currentColor" />
+          <rect x="12" y="6" width="4" height="4" fill="currentColor" />
+          <rect x="16" y="8" width="4" height="4" fill="currentColor" />
+          <rect x="20" y="10" width="4" height="4" fill="currentColor" />
+          <rect x="24" y="6" width="4" height="4" fill="currentColor" />
+          <rect x="28" y="4" width="4" height="4" fill="currentColor" />
+        </svg>
+      );
+  }
+};
 import type { FillGradient, StrokeCap, StrokeJoin, TextFontStyle, TextFontWeight } from "../types/document";
 import { getSelectionBounds, scalePathAround, translatePath } from "../core/math";
 import { pxToUnitInput, unitToPx } from "../core/units";
@@ -241,124 +293,235 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
                 />
               </div>
 
-              {store.activeBitmapTool === "bitmap-brush" && (
-                <div className="bitmap-tool-sliders">
-                  <label className="slider-row">
-                    <div className="slider-label-row">
-                      <span>Brush Size</span>
-                      <span className="mono-val">{Math.round(store.bitmapBrush.size)} px</span>
+              {(store.activeBitmapTool === "bitmap-brush" || store.activeBitmapTool === "bitmap-eraser") && (() => {
+                const isErase = store.activeBitmapTool === "bitmap-eraser";
+                const cur = isErase ? store.bitmapEraser : store.bitmapBrush;
+                const updateTool = (patch: Partial<typeof store.bitmapEraser>) => {
+                  if (isErase) {
+                    store.setBitmapEraser((er) => ({ ...er, ...patch }));
+                  } else {
+                    store.setBitmapBrush((b) => ({
+                      ...b,
+                      ...patch,
+                      pressureEnabled: patch.pressureSize !== undefined ? patch.pressureSize : b.pressureEnabled
+                    }));
+                  }
+                };
+                const curves: { id: BitmapPressureCurve; label: string }[] = [
+                  { id: "soft", label: "Soft" },
+                  { id: "linear", label: "Linear" },
+                  { id: "firm", label: "Firm" }
+                ];
+                const symModes: { id: BitmapSymmetryMode; label: string }[] = [
+                  { id: "off", label: "Off" },
+                  { id: "vertical", label: "V" },
+                  { id: "horizontal", label: "H" },
+                  { id: "quad", label: "Quad" },
+                  { id: "radial", label: "Radial" }
+                ];
+                return (
+                  <div className="bitmap-tool-sliders">
+                    <div className="bitmap-subhead">
+                      <span className="prop-label">{isErase ? "Eraser Presets" : "Brush Presets"}</span>
+                      <span className="mono-val">[ / ]</span>
                     </div>
-                    <input
-                      type="range"
-                      className="insp-slider"
-                      min={1}
-                      max={200}
-                      step={1}
-                      value={store.bitmapBrush.size}
-                      onChange={(e) => store.setBitmapBrush((b) => ({ ...b, size: Number(e.target.value) }))}
-                    />
-                  </label>
-                  <label className="slider-row">
-                    <div className="slider-label-row">
-                      <span>Hardness</span>
-                      <span className="mono-val">{Math.round(store.bitmapBrush.hardness * 100)}%</span>
+                    <div className="bitmap-preset-grid" role="group" aria-label={isErase ? "Eraser presets" : "Brush presets"}>
+                      {BITMAP_BRUSH_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`bitmap-preset-btn ${cur.presetId === preset.id ? "active" : ""}`}
+                          title={preset.name}
+                          aria-pressed={cur.presetId === preset.id}
+                          onClick={() => store.applyBitmapBrushPreset(isErase ? "eraser" : "brush", preset.id)}
+                        >
+                          <BrushPresetThumb presetId={preset.id} />
+                          <span className="bitmap-preset-label">{preset.shortLabel}</span>
+                        </button>
+                      ))}
                     </div>
-                    <input
-                      type="range"
-                      className="insp-slider"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={Math.round(store.bitmapBrush.hardness * 100)}
-                      onChange={(e) => store.setBitmapBrush((b) => ({ ...b, hardness: Number(e.target.value) / 100 }))}
-                    />
-                  </label>
-                  <label className="slider-row">
-                    <div className="slider-label-row">
-                      <span>Opacity</span>
-                      <span className="mono-val">{Math.round(store.bitmapBrush.opacity * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      className="insp-slider"
-                      min={1}
-                      max={100}
-                      step={1}
-                      value={Math.round(store.bitmapBrush.opacity * 100)}
-                      onChange={(e) => store.setBitmapBrush((b) => ({ ...b, opacity: Number(e.target.value) / 100 }))}
-                    />
-                  </label>
-                  <label className="bitmap-checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={store.bitmapBrush.pressureEnabled}
-                      onChange={(e) => store.setBitmapBrush((b) => ({ ...b, pressureEnabled: e.target.checked }))}
-                    />
-                    <span>Stylus pressure (size &amp; opacity)</span>
-                  </label>
-                </div>
-              )}
 
-              {store.activeBitmapTool === "bitmap-eraser" && (
-                <div className="bitmap-tool-sliders">
-                  <label className="slider-row">
-                    <div className="slider-label-row">
-                      <span>Eraser Size</span>
-                      <span className="mono-val">{Math.round(store.bitmapEraser.size)} px</span>
+                    <label className="bitmap-slider-row">
+                      <div className="bitmap-slider-head">
+                        <span>{isErase ? "Eraser Size" : "Brush Size"}</span>
+                        <span className="mono-val">{Math.round(cur.size)} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        className="opacity-slider"
+                        min={1}
+                        max={300}
+                        step={1}
+                        value={cur.size}
+                        onChange={(e) => updateTool({ size: Number(e.target.value) })}
+                      />
+                    </label>
+                    <label className="bitmap-slider-row">
+                      <div className="bitmap-slider-head">
+                        <span>Hardness</span>
+                        <span className="mono-val">{Math.round(cur.hardness * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        className="opacity-slider"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={Math.round(cur.hardness * 100)}
+                        onChange={(e) => updateTool({ hardness: Number(e.target.value) / 100 })}
+                      />
+                    </label>
+                    <label className="bitmap-slider-row">
+                      <div className="bitmap-slider-head">
+                        <span>Opacity</span>
+                        <span className="mono-val">{Math.round(cur.opacity * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        className="opacity-slider"
+                        min={1}
+                        max={100}
+                        step={1}
+                        value={Math.round(cur.opacity * 100)}
+                        onChange={(e) => updateTool({ opacity: Number(e.target.value) / 100 })}
+                      />
+                    </label>
+
+                    {cur.presetId === "flat-chisel" && (
+                      <label className="bitmap-slider-row">
+                        <div className="bitmap-slider-head">
+                          <span>Chisel Angle</span>
+                          <span className="mono-val">{Math.round(cur.angle)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          className="opacity-slider"
+                          min={-90}
+                          max={90}
+                          step={1}
+                          value={Math.round(cur.angle)}
+                          onChange={(e) => updateTool({ angle: Number(e.target.value) })}
+                        />
+                      </label>
+                    )}
+
+                    <div className="bitmap-subsection">
+                      <span className="prop-label">Stylus Pressure</span>
+                      <div className="bitmap-toggle-row">
+                        <label className="bitmap-checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={cur.pressureSize}
+                            onChange={(e) => updateTool({ pressureSize: e.target.checked })}
+                          />
+                          <span>Size</span>
+                        </label>
+                        <label className="bitmap-checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={cur.pressureOpacity}
+                            onChange={(e) => updateTool({ pressureOpacity: e.target.checked })}
+                          />
+                          <span>Opacity</span>
+                        </label>
+                      </div>
+                      {(cur.pressureSize || cur.pressureOpacity) && (
+                        <>
+                          <div className="bitmap-pill-row" role="group" aria-label="Pressure response curve">
+                            {curves.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                className={`bitmap-pill-btn ${cur.pressureCurve === c.id ? "active" : ""}`}
+                                aria-pressed={cur.pressureCurve === c.id}
+                                onClick={() => updateTool({ pressureCurve: c.id })}
+                              >
+                                {c.label}
+                              </button>
+                            ))}
+                          </div>
+                          {cur.pressureSize && (
+                            <label className="bitmap-slider-row">
+                              <div className="bitmap-slider-head">
+                                <span>Min Size</span>
+                                <span className="mono-val">{Math.round(cur.minSizeRatio * 100)}%</span>
+                              </div>
+                              <input
+                                type="range"
+                                className="opacity-slider"
+                                min={5}
+                                max={100}
+                                step={1}
+                                value={Math.round(cur.minSizeRatio * 100)}
+                                onChange={(e) => updateTool({ minSizeRatio: Number(e.target.value) / 100 })}
+                              />
+                            </label>
+                          )}
+                        </>
+                      )}
                     </div>
-                    <input
-                      type="range"
-                      className="insp-slider"
-                      min={1}
-                      max={200}
-                      step={1}
-                      value={store.bitmapEraser.size}
-                      onChange={(e) => store.setBitmapEraser((er) => ({ ...er, size: Number(e.target.value) }))}
-                    />
-                  </label>
-                  <label className="slider-row">
-                    <div className="slider-label-row">
-                      <span>Hardness</span>
-                      <span className="mono-val">{Math.round(store.bitmapEraser.hardness * 100)}%</span>
+
+                    <div className="bitmap-subsection">
+                      <div className="bitmap-subhead">
+                        <span className="prop-label">Symmetry</span>
+                        {store.bitmapSymmetry.mode !== "off" && (
+                          <button
+                            type="button"
+                            className="bitmap-mini-btn"
+                            title="Center symmetry pivot on the notebook"
+                            onClick={() => store.setBitmapSymmetry((sym) => ({ ...sym, centerX: 0.5, centerY: 0.5 }))}
+                          >
+                            Center
+                          </button>
+                        )}
+                      </div>
+                      <div className="bitmap-pill-row" role="group" aria-label="Symmetry mode">
+                        {symModes.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={`bitmap-pill-btn ${store.bitmapSymmetry.mode === m.id ? "active" : ""}`}
+                            aria-pressed={store.bitmapSymmetry.mode === m.id}
+                            onClick={() => store.setBitmapSymmetry((sym) => ({ ...sym, mode: m.id }))}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                      {store.bitmapSymmetry.mode === "radial" && (
+                        <label className="bitmap-slider-row">
+                          <div className="bitmap-slider-head">
+                            <span>Radial Spokes</span>
+                            <span className="mono-val">{store.bitmapSymmetry.radialSpokes}</span>
+                          </div>
+                          <input
+                            type="range"
+                            className="opacity-slider"
+                            min={3}
+                            max={12}
+                            step={1}
+                            value={store.bitmapSymmetry.radialSpokes}
+                            onChange={(e) =>
+                              store.setBitmapSymmetry((sym) => ({ ...sym, radialSpokes: Number(e.target.value) }))
+                            }
+                          />
+                        </label>
+                      )}
                     </div>
-                    <input
-                      type="range"
-                      className="insp-slider"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={Math.round(store.bitmapEraser.hardness * 100)}
-                      onChange={(e) => store.setBitmapEraser((er) => ({ ...er, hardness: Number(e.target.value) / 100 }))}
-                    />
-                  </label>
-                  <label className="slider-row">
-                    <div className="slider-label-row">
-                      <span>Opacity</span>
-                      <span className="mono-val">{Math.round(store.bitmapEraser.opacity * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      className="insp-slider"
-                      min={1}
-                      max={100}
-                      step={1}
-                      value={Math.round(store.bitmapEraser.opacity * 100)}
-                      onChange={(e) => store.setBitmapEraser((er) => ({ ...er, opacity: Number(e.target.value) / 100 }))}
-                    />
-                  </label>
-                </div>
-              )}
+                  </div>
+                );
+              })()}
 
               {store.activeBitmapTool === "bitmap-fill" && (
                 <div className="bitmap-tool-sliders">
-                  <label className="slider-row">
-                    <div className="slider-label-row">
-                      <span>Fill Tolerance</span>
+                  <label className="bitmap-slider-row">
+                    <div className="bitmap-slider-head">
+                      <span>Tolerance</span>
                       <span className="mono-val">{store.bitmapFill.tolerance}</span>
                     </div>
                     <input
                       type="range"
-                      className="insp-slider"
+                      className="opacity-slider"
                       min={0}
                       max={255}
                       step={1}
@@ -366,15 +529,95 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
                       onChange={(e) => store.setBitmapFill({ tolerance: Number(e.target.value) })}
                     />
                   </label>
+                  <div className="bitmap-tool-hint">Hold Alt to sample color. Clips to active selection when present.</div>
+                </div>
+              )}
+
+              {store.activeBitmapTool === "bitmap-wand" && (
+                <div className="bitmap-tool-sliders">
+                  <label className="bitmap-slider-row">
+                    <div className="bitmap-slider-head">
+                      <span>Wand Tolerance</span>
+                      <span className="mono-val">{store.bitmapWand.tolerance}</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="opacity-slider"
+                      min={0}
+                      max={255}
+                      step={1}
+                      value={store.bitmapWand.tolerance}
+                      onChange={(e) => store.setBitmapWand({ tolerance: Number(e.target.value) })}
+                    />
+                  </label>
+                  <div className="bitmap-tool-hint">Click to select similar contiguous pixels. Shift adds, Alt subtracts.</div>
+                </div>
+              )}
+
+              {store.activeBitmapTool === "bitmap-lasso" && (
+                <div className="bitmap-tool-hint">
+                  Draw a freehand loop to select raster pixels. Shift adds, Alt subtracts. Switch to Move (V) to lift and reposition.
                 </div>
               )}
 
               {store.activeBitmapTool === "bitmap-move" && (
-                <div className="bitmap-tool-hint">Drag on the canvas to move pixels on the active raster layer.</div>
+                <div className="bitmap-tool-hint">
+                  {store.bitmapSelection?.bounds
+                    ? "Drag to lift and move only the selected pixels without flattening other layers."
+                    : "Drag on the canvas to move pixels on the active raster layer."}
+                </div>
               )}
 
               {store.activeBitmapTool === "bitmap-eyedropper" && (
-                <div className="bitmap-tool-hint">Click anywhere on the canvas to sample color into the active swatch.</div>
+                <div className="bitmap-tool-hint">
+                  Hover for live color loupe; click anywhere on the canvas to sample color into the active swatch.
+                </div>
+              )}
+
+              {(store.bitmapSelection?.bounds ||
+                store.activeBitmapTool === "bitmap-lasso" ||
+                store.activeBitmapTool === "bitmap-wand") && (
+                <div className="bitmap-subsection">
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Selection</span>
+                    {store.bitmapSelection?.bounds && (
+                      <span className="mono-val">
+                        {store.bitmapSelection.bounds.width}×{store.bitmapSelection.bounds.height}
+                      </span>
+                    )}
+                  </div>
+                  <div className="bitmap-pill-row">
+                    <button
+                      type="button"
+                      className="bitmap-pill-btn"
+                      disabled={!store.bitmapSelection?.bounds}
+                      title="Deselect (Ctrl+D)"
+                      onClick={() => {
+                        store.clearBitmapSelection();
+                        store.showBitmapHud("Deselected");
+                      }}
+                    >
+                      Deselect
+                    </button>
+                    <button
+                      type="button"
+                      className="bitmap-pill-btn"
+                      title="Invert selection mask"
+                      onClick={() => store.invertBitmapSelection()}
+                    >
+                      Invert
+                    </button>
+                    <button
+                      type="button"
+                      className="bitmap-pill-btn"
+                      disabled={!store.bitmapSelection?.bounds}
+                      title="Clear selected pixels (Del)"
+                      onClick={() => store.clearSelectedBitmapPixels()}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           )}

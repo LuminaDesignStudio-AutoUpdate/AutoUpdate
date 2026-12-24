@@ -1,8 +1,13 @@
 import type {
   BitmapBlendMode,
+  BitmapBrushPresetId,
   BitmapLayer,
   BitmapNotebook,
   BitmapPage,
+  BitmapPressureCurve,
+  BitmapSelectionMask,
+  BitmapSymmetryMode,
+  BitmapSymmetrySettings,
   Rect,
   ShapeStyle,
   Vec2,
@@ -390,9 +395,221 @@ export function rgbaBytesToHex(r: number, g: number, b: number): string {
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
+export interface BrushPresetDef {
+  id: BitmapBrushPresetId;
+  name: string;
+  shortLabel: string;
+  hardness: number;
+  /** Width-to-height ratio (1 = circular, < 1 = flat chisel ellipse). */
+  aspect: number;
+  /** Default tip angle in degrees. */
+  angle: number;
+  /** True for crisp aliased pixel brush. */
+  aliased: boolean;
+  /** Deterministic grain strength (0..1) for charcoal texture. */
+  grain: number;
+  /** Subtle deterministic positional scatter ratio (0..0.3). */
+  scatter: number;
+  /** Dab spacing as fraction of radius. */
+  spacing: number;
+  defaultPressureSize: boolean;
+  defaultPressureOpacity: boolean;
+}
+
+export const BITMAP_BRUSH_PRESETS: readonly BrushPresetDef[] = [
+  {
+    id: "hard-round",
+    name: "Hard Round",
+    shortLabel: "Round",
+    hardness: 1.0,
+    aspect: 1,
+    angle: 0,
+    aliased: false,
+    grain: 0,
+    scatter: 0,
+    spacing: 0.2,
+    defaultPressureSize: true,
+    defaultPressureOpacity: false
+  },
+  {
+    id: "soft-airbrush",
+    name: "Soft Airbrush",
+    shortLabel: "Airbrush",
+    hardness: 0.15,
+    aspect: 1,
+    angle: 0,
+    aliased: false,
+    grain: 0,
+    scatter: 0,
+    spacing: 0.18,
+    defaultPressureSize: false,
+    defaultPressureOpacity: true
+  },
+  {
+    id: "inking-pen",
+    name: "Inking Pen",
+    shortLabel: "Inking",
+    hardness: 0.95,
+    aspect: 1,
+    angle: 0,
+    aliased: false,
+    grain: 0,
+    scatter: 0,
+    spacing: 0.14,
+    defaultPressureSize: true,
+    defaultPressureOpacity: false
+  },
+  {
+    id: "flat-chisel",
+    name: "Flat Chisel Marker",
+    shortLabel: "Chisel",
+    hardness: 0.92,
+    aspect: 0.35,
+    angle: -35,
+    aliased: false,
+    grain: 0,
+    scatter: 0,
+    spacing: 0.14,
+    defaultPressureSize: false,
+    defaultPressureOpacity: false
+  },
+  {
+    id: "textured-charcoal",
+    name: "Textured Charcoal",
+    shortLabel: "Charcoal",
+    hardness: 0.55,
+    aspect: 0.85,
+    angle: -15,
+    aliased: false,
+    grain: 0.48,
+    scatter: 0.12,
+    spacing: 0.22,
+    defaultPressureSize: true,
+    defaultPressureOpacity: true
+  },
+  {
+    id: "pixel-sharp",
+    name: "Pixel / Sharp",
+    shortLabel: "Pixel",
+    hardness: 1.0,
+    aspect: 1,
+    angle: 0,
+    aliased: true,
+    grain: 0,
+    scatter: 0,
+    spacing: 0.18,
+    defaultPressureSize: false,
+    defaultPressureOpacity: false
+  }
+];
+
+export function getBrushPreset(presetId?: BitmapBrushPresetId): BrushPresetDef {
+  return BITMAP_BRUSH_PRESETS.find((p) => p.id === presetId) ?? BITMAP_BRUSH_PRESETS[0];
+}
+
+/** Deterministic fast 2D hash in [0, 1) for charcoal grain & scatter (zero Math.random). */
+function deterministicHash2D(x: number, y: number, seed: number): number {
+  let n = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(seed | 0, 1442695041);
+  n = (n ^ (n >>> 13)) | 0;
+  n = Math.imul(n, 1274126177);
+  n = (n ^ (n >>> 16)) >>> 0;
+  return n / 4294967296;
+}
+
 /**
- * Stamp a circular soft/hard brush or eraser dab onto an RGBA pixel buffer.
- * hardness: 0 (fully soft radial falloff) .. 1 (crisp hard edge).
+ * Apply Surface Pro 4 stylus pressure response curve.
+ */
+export function applyPressureCurve(rawPressure: number, curve: BitmapPressureCurve): number {
+  const p = clamp(rawPressure, 0, 1);
+  if (curve === "soft") return Math.pow(p, 0.65);
+  if (curve === "firm") return Math.pow(p, 1.5);
+  return p;
+}
+
+export interface PressureStrokeInput {
+  baseRadius: number;
+  baseOpacity: number;
+  rawPressure: number;
+  isPen: boolean;
+  pressureSize: boolean;
+  pressureOpacity: boolean;
+  pressureCurve: BitmapPressureCurve;
+  minSizeRatio: number;
+}
+
+export function computePressureStrokeParams(input: PressureStrokeInput): { radius: number; opacity: number } {
+  const baseR = Math.max(0.5, input.baseRadius);
+  const baseOp = clamp(input.baseOpacity, 0, 1);
+  if (!input.isPen) {
+    return { radius: baseR, opacity: baseOp };
+  }
+  const curved = applyPressureCurve(input.rawPressure, input.pressureCurve);
+  const minRatio = clamp(input.minSizeRatio, 0.05, 1);
+  const radius = input.pressureSize
+    ? Math.max(0.5, baseR * (minRatio + (1 - minRatio) * curved))
+    : baseR;
+  const opacity = input.pressureOpacity
+    ? clamp(baseOp * (0.1 + 0.9 * curved), 0, 1)
+    : baseOp;
+  return { radius, opacity };
+}
+
+/**
+ * Smooth adaptive brush/eraser size stepping for [ and ] hotkeys.
+ */
+export function stepBrushSize(currentSize: number, direction: 1 | -1, min = 1, max = 300): number {
+  const cur = clamp(Math.round(currentSize), min, max);
+  const stepFor = (s: number): number => {
+    if (s < 10) return 1;
+    if (s < 24) return 2;
+    if (s < 60) return 5;
+    if (s < 150) return 10;
+    return 20;
+  };
+  const step = direction > 0 ? stepFor(cur) : stepFor(Math.max(min, cur - 1));
+  return clamp(cur + direction * step, min, max);
+}
+
+/**
+ * Step brush/eraser hardness by 10% increments for Shift+[ and Shift+].
+ */
+export function stepBrushHardness(currentHardness: number, direction: 1 | -1): number {
+  const pct = Math.round(clamp(currentHardness, 0, 1) * 100);
+  const nextPct = clamp(pct + direction * 10, 0, 100);
+  return Math.round(nextPct) / 100;
+}
+
+/**
+ * Parse single-digit (1..9 -> 10%..90%, 0 -> 100%) or rapid two-digit (e.g. 4 then 5 -> 45%)
+ * opacity hotkeys within windowMs.
+ */
+export function parseOpacityDigitKey(
+  digit: number,
+  prevDigit: number | null,
+  prevTimestamp: number,
+  now: number,
+  windowMs = 450
+): { opacity: number; nextPrevDigit: number | null; nextTimestamp: number } {
+  const d = clamp(Math.floor(digit), 0, 9);
+  if (prevDigit !== null && now - prevTimestamp <= windowMs) {
+    const combined = prevDigit * 10 + d;
+    const pct = combined === 0 ? 100 : clamp(combined, 1, 100);
+    return { opacity: pct / 100, nextPrevDigit: null, nextTimestamp: 0 };
+  }
+  const singlePct = d === 0 ? 100 : d * 10;
+  return { opacity: singlePct / 100, nextPrevDigit: d, nextTimestamp: now };
+}
+
+export interface BrushDabOptions {
+  presetId?: BitmapBrushPresetId;
+  angleDeg?: number;
+  selectionMask?: BitmapSelectionMask | null;
+  seed?: number;
+}
+
+/**
+ * Stamp a brush or eraser dab onto an RGBA pixel buffer.
+ * Supports all 6 clean-room presets and optional selection mask clipping.
  */
 export function stampBrushDab(
   data: Uint8ClampedArray,
@@ -403,10 +620,21 @@ export function stampBrushDab(
   radius: number,
   rgba: [number, number, number, number],
   hardness: number,
-  erase = false
+  erase = false,
+  dabOpts?: BrushDabOptions
 ): void {
+  const preset = getBrushPreset(dabOpts?.presetId);
   const r = Math.max(0.5, radius);
-  const hard = clamp(hardness, 0, 1);
+  const hard = preset.aliased ? 1 : clamp(hardness, 0, 1);
+  const angleRad = ((dabOpts?.angleDeg ?? preset.angle) * Math.PI) / 180;
+  const cosA = Math.cos(-angleRad);
+  const sinA = Math.sin(-angleRad);
+  const invAspect = 1 / Math.max(0.15, preset.aspect);
+  const mask = dabOpts?.selectionMask && dabOpts.selectionMask.width === width && dabOpts.selectionMask.height === height
+    ? dabOpts.selectionMask.data
+    : null;
+  const seed = dabOpts?.seed ?? 0;
+
   const minX = Math.max(0, Math.floor(cx - r - 1));
   const maxX = Math.min(width - 1, Math.ceil(cx + r + 1));
   const minY = Math.max(0, Math.floor(cy - r - 1));
@@ -420,17 +648,38 @@ export function stampBrushDab(
 
   for (let y = minY; y <= maxY; y++) {
     const dy = y + 0.5 - cy;
-    const rowOff = y * width * 4;
+    const rowPix = y * width;
+    const rowOff = rowPix * 4;
     for (let x = minX; x <= maxX; x++) {
+      if (mask && mask[rowPix + x] === 0) continue;
+
       const dx = x + 0.5 - cx;
-      const distNorm = Math.hypot(dx, dy) / r;
+      let distNorm: number;
+      if (preset.aliased) {
+        // Crisp aliased pixel square for pixel-sharp
+        distNorm = Math.max(Math.abs(dx), Math.abs(dy)) / r;
+      } else if (preset.aspect < 0.999) {
+        // Rotated elliptical chisel tip
+        const rx = dx * cosA - dy * sinA;
+        const ry = (dx * sinA + dy * cosA) * invAspect;
+        distNorm = Math.hypot(rx, ry) / r;
+      } else {
+        distNorm = Math.hypot(dx, dy) / r;
+      }
       if (distNorm >= 1) continue;
 
       let falloff = 1;
-      if (hard < 0.999 && distNorm > hard) {
+      if (!preset.aliased && hard < 0.999 && distNorm > hard) {
         const t = (distNorm - hard) / (1 - hard);
-        // Smoothstep falloff
         falloff = 1 - t * t * (3 - 2 * t);
+      }
+
+      if (preset.grain > 0) {
+        const noise = deterministicHash2D(x, y, seed);
+        const grainFactor = 1 - preset.grain * (1 - noise);
+        // Drop some edge specks for natural charcoal dry-brush tooth
+        if (noise < preset.grain * 0.35 * distNorm) continue;
+        falloff *= grainFactor;
       }
 
       const effAlpha = clamp(saBase * falloff, 0, 1);
@@ -465,13 +714,22 @@ export interface PaintStrokeSegmentOptions {
   rgba: [number, number, number, number];
   hardness: number;
   erase?: boolean;
+  presetId?: BitmapBrushPresetId;
+  angleDeg?: number;
   pressure0?: number;
   pressure1?: number;
+  /** Legacy flag; treated as pressureSize when pressureSize is omitted. */
   pressureEnabled?: boolean;
+  pressureSize?: boolean;
+  pressureOpacity?: boolean;
+  pressureCurve?: BitmapPressureCurve;
+  minSizeRatio?: number;
+  isPen?: boolean;
+  selectionMask?: BitmapSelectionMask | null;
 }
 
 /**
- * Interpolate smooth dabs along a stroke segment with optional stylus pressure scaling.
+ * Interpolate smooth dabs along a stroke segment with preset, pressure curve, and mask support.
  */
 export function paintStrokeSegment(
   data: Uint8ClampedArray,
@@ -483,22 +741,47 @@ export function paintStrokeSegment(
   y1: number,
   opts: PaintStrokeSegmentOptions
 ): void {
+  const preset = getBrushPreset(opts.presetId);
   const dist = Math.hypot(x1 - x0, y1 - y0);
   const baseRadius = Math.max(0.5, opts.radius);
-  const spacing = Math.max(0.75, baseRadius * 0.25);
+  const spacing = Math.max(0.75, baseRadius * preset.spacing);
   const steps = Math.max(1, Math.ceil(dist / spacing));
-  const p0 = opts.pressureEnabled ? clamp(opts.pressure0 ?? 1, 0.1, 1) : 1;
-  const p1 = opts.pressureEnabled ? clamp(opts.pressure1 ?? 1, 0.1, 1) : 1;
+
+  const usePressureSize = opts.pressureSize ?? Boolean(opts.pressureEnabled);
+  const usePressureOpacity = opts.pressureOpacity ?? Boolean(opts.pressureEnabled);
+  const isPen = opts.isPen ?? Boolean(opts.pressureEnabled || opts.pressureSize || opts.pressureOpacity);
+  const curve: BitmapPressureCurve = opts.pressureCurve ?? "linear";
+  const minSizeRatio = opts.minSizeRatio ?? 0.25;
+
+  const p0 = isPen ? clamp(opts.pressure0 ?? 1, 0.05, 1) : 1;
+  const p1 = isPen ? clamp(opts.pressure1 ?? 1, 0.05, 1) : 1;
+  const baseOpacity = opts.rgba[3] / 255;
 
   for (let i = 0; i <= steps; i++) {
     const t = steps === 0 ? 1 : i / steps;
-    const x = x0 + (x1 - x0) * t;
-    const y = y0 + (y1 - y0) * t;
-    const pressure = p0 + (p1 - p0) * t;
-    const r = Math.max(0.5, baseRadius * (opts.pressureEnabled ? 0.25 + 0.75 * pressure : 1));
-    const a = opts.pressureEnabled
-      ? Math.round(opts.rgba[3] * (0.35 + 0.65 * pressure))
-      : opts.rgba[3];
+    let x = x0 + (x1 - x0) * t;
+    let y = y0 + (y1 - y0) * t;
+    const rawP = p0 + (p1 - p0) * t;
+
+    const { radius: r, opacity } = computePressureStrokeParams({
+      baseRadius,
+      baseOpacity,
+      rawPressure: rawP,
+      isPen,
+      pressureSize: usePressureSize,
+      pressureOpacity: usePressureOpacity,
+      pressureCurve: curve,
+      minSizeRatio
+    });
+
+    if (preset.scatter > 0) {
+      const sx = (deterministicHash2D(Math.round(x * 4), Math.round(y * 4), i + 17) - 0.5) * 2 * r * preset.scatter;
+      const sy = (deterministicHash2D(Math.round(y * 4), Math.round(x * 4), i + 53) - 0.5) * 2 * r * preset.scatter;
+      x += sx;
+      y += sy;
+    }
+
+    const a = Math.round(opacity * 255);
     stampBrushDab(
       data,
       width,
@@ -508,14 +791,499 @@ export function paintStrokeSegment(
       r,
       [opts.rgba[0], opts.rgba[1], opts.rgba[2], a],
       opts.hardness,
-      Boolean(opts.erase)
+      Boolean(opts.erase),
+      {
+        presetId: opts.presetId,
+        angleDeg: opts.angleDeg,
+        selectionMask: opts.selectionMask,
+        seed: i
+      }
     );
   }
 }
 
 /**
+ * Compute all mirrored/rotated point coordinates for the active symmetry mode.
+ */
+export function computeSymmetryTransforms(
+  mode: BitmapSymmetryMode,
+  radialSpokes: number,
+  centerPx: Vec2,
+  point: Vec2
+): Vec2[] {
+  if (mode === "off") return [{ x: point.x, y: point.y }];
+  const cx = centerPx.x;
+  const cy = centerPx.y;
+  const dx = point.x - cx;
+  const dy = point.y - cy;
+
+  if (mode === "vertical") {
+    return [
+      { x: point.x, y: point.y },
+      { x: cx - dx, y: point.y }
+    ];
+  }
+  if (mode === "horizontal") {
+    return [
+      { x: point.x, y: point.y },
+      { x: point.x, y: cy - dy }
+    ];
+  }
+  if (mode === "quad") {
+    return [
+      { x: point.x, y: point.y },
+      { x: cx - dx, y: point.y },
+      { x: point.x, y: cy - dy },
+      { x: cx - dx, y: cy - dy }
+    ];
+  }
+  // Radial symmetry (3..12 spokes)
+  const spokes = clamp(Math.round(radialSpokes), 3, 12);
+  const out: Vec2[] = [];
+  for (let i = 0; i < spokes; i++) {
+    const theta = (i * 2 * Math.PI) / spokes;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    out.push({
+      x: cx + dx * cosT - dy * sinT,
+      y: cy + dx * sinT + dy * cosT
+    });
+  }
+  return out;
+}
+
+/**
+ * Paint a stroke segment across all active symmetry axes in one pass (single Undo step).
+ */
+export function paintStrokeSegmentWithSymmetry(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  opts: PaintStrokeSegmentOptions,
+  symmetry?: BitmapSymmetrySettings | null
+): void {
+  if (!symmetry || symmetry.mode === "off") {
+    paintStrokeSegment(data, width, height, x0, y0, x1, y1, opts);
+    return;
+  }
+  const centerPx: Vec2 = {
+    x: clamp(symmetry.centerX, 0, 1) * width,
+    y: clamp(symmetry.centerY, 0, 1) * height
+  };
+  const starts = computeSymmetryTransforms(symmetry.mode, symmetry.radialSpokes, centerPx, { x: x0, y: y0 });
+  const ends = computeSymmetryTransforms(symmetry.mode, symmetry.radialSpokes, centerPx, { x: x1, y: y1 });
+  const count = Math.min(starts.length, ends.length);
+  for (let i = 0; i < count; i++) {
+    paintStrokeSegment(data, width, height, starts[i].x, starts[i].y, ends[i].x, ends[i].y, opts);
+  }
+}
+
+/**
+ * Compute tight bounding box of a selection mask, or null if no pixel is selected.
+ */
+export function computeMaskBounds(data: Uint8Array, width: number, height: number): Rect | null {
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      if (data[row + x] > 0) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+}
+
+/**
+ * Rasterize a freehand Lasso polygon into a BitmapSelectionMask using scanline even-odd fill.
+ */
+export function createLassoSelectionMask(
+  width: number,
+  height: number,
+  polygonPoints: Vec2[]
+): BitmapSelectionMask {
+  const data = new Uint8Array(width * height);
+  if (polygonPoints.length < 3 || width <= 0 || height <= 0) {
+    return { width, height, data, bounds: null };
+  }
+
+  let polyMinY = height;
+  let polyMaxY = -1;
+  for (const pt of polygonPoints) {
+    if (pt.y < polyMinY) polyMinY = pt.y;
+    if (pt.y > polyMaxY) polyMaxY = pt.y;
+  }
+  const startY = Math.max(0, Math.floor(polyMinY));
+  const endY = Math.min(height - 1, Math.ceil(polyMaxY));
+  const n = polygonPoints.length;
+  const intersections: number[] = [];
+
+  for (let y = startY; y <= endY; y++) {
+    const scanY = y + 0.5;
+    intersections.length = 0;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const pi = polygonPoints[i];
+      const pj = polygonPoints[j];
+      if ((pi.y > scanY) !== (pj.y > scanY)) {
+        const xInt = pi.x + ((scanY - pi.y) * (pj.x - pi.x)) / (pj.y - pi.y);
+        intersections.push(xInt);
+      }
+    }
+    if (intersections.length < 2) continue;
+    intersections.sort((a, b) => a - b);
+    const row = y * width;
+    for (let k = 0; k + 1 < intersections.length; k += 2) {
+      const x0 = Math.max(0, Math.ceil(intersections[k] - 0.5));
+      const x1 = Math.min(width - 1, Math.floor(intersections[k + 1] - 0.5));
+      for (let x = x0; x <= x1; x++) {
+        data[row + x] = 255;
+      }
+    }
+  }
+
+  return { width, height, data, bounds: computeMaskBounds(data, width, height) };
+}
+
+/**
+ * Contiguous Magic Wand flood-select of similar RGBA pixels within tolerance (0..255).
+ */
+export function createMagicWandSelectionMask(
+  rgbaData: Uint8ClampedArray,
+  width: number,
+  height: number,
+  startX: number,
+  startY: number,
+  tolerance = 32
+): BitmapSelectionMask {
+  const data = new Uint8Array(width * height);
+  const sx = Math.floor(startX);
+  const sy = Math.floor(startY);
+  if (sx < 0 || sy < 0 || sx >= width || sy >= height) {
+    return { width, height, data, bounds: null };
+  }
+
+  const tol = clamp(Math.round(tolerance), 0, 255);
+  const startIdx = (sy * width + sx) * 4;
+  const tr = rgbaData[startIdx];
+  const tg = rgbaData[startIdx + 1];
+  const tb = rgbaData[startIdx + 2];
+  const ta = rgbaData[startIdx + 3];
+
+  const visited = new Uint8Array(width * height);
+  const matches = (x: number, y: number): boolean => {
+    const p = y * width + x;
+    if (visited[p]) return false;
+    const i = p * 4;
+    return (
+      Math.abs(rgbaData[i] - tr) <= tol &&
+      Math.abs(rgbaData[i + 1] - tg) <= tol &&
+      Math.abs(rgbaData[i + 2] - tb) <= tol &&
+      Math.abs(rgbaData[i + 3] - ta) <= tol
+    );
+  };
+
+  const stack: number[] = [sx, sy];
+  while (stack.length > 0) {
+    const y = stack.pop()!;
+    let x = stack.pop()!;
+    if (y < 0 || y >= height) continue;
+    while (x >= 0 && matches(x, y)) x--;
+    x++;
+
+    let spanAbove = false;
+    let spanBelow = false;
+    while (x < width && matches(x, y)) {
+      const p = y * width + x;
+      visited[p] = 1;
+      data[p] = 255;
+      if (y > 0) {
+        const up = matches(x, y - 1);
+        if (!spanAbove && up) {
+          stack.push(x, y - 1);
+          spanAbove = true;
+        } else if (spanAbove && !up) {
+          spanAbove = false;
+        }
+      }
+      if (y < height - 1) {
+        const down = matches(x, y + 1);
+        if (!spanBelow && down) {
+          stack.push(x, y + 1);
+          spanBelow = true;
+        } else if (spanBelow && !down) {
+          spanBelow = false;
+        }
+      }
+      x++;
+    }
+  }
+
+  return { width, height, data, bounds: computeMaskBounds(data, width, height) };
+}
+
+export function combineSelectionMasks(
+  base: BitmapSelectionMask | null,
+  incoming: BitmapSelectionMask,
+  mode: "replace" | "add" | "subtract"
+): BitmapSelectionMask {
+  if (mode === "replace" || !base || base.width !== incoming.width || base.height !== incoming.height) {
+    if (mode === "subtract") {
+      return { width: incoming.width, height: incoming.height, data: new Uint8Array(incoming.width * incoming.height), bounds: null };
+    }
+    const copy = new Uint8Array(incoming.data);
+    return { width: incoming.width, height: incoming.height, data: copy, bounds: computeMaskBounds(copy, incoming.width, incoming.height) };
+  }
+  const len = incoming.width * incoming.height;
+  const out = new Uint8Array(len);
+  if (mode === "add") {
+    for (let i = 0; i < len; i++) {
+      out[i] = base.data[i] > 0 || incoming.data[i] > 0 ? 255 : 0;
+    }
+  } else {
+    for (let i = 0; i < len; i++) {
+      out[i] = base.data[i] > 0 && incoming.data[i] === 0 ? 255 : 0;
+    }
+  }
+  return {
+    width: incoming.width,
+    height: incoming.height,
+    data: out,
+    bounds: computeMaskBounds(out, incoming.width, incoming.height)
+  };
+}
+
+export function invertSelectionMask(mask: BitmapSelectionMask): BitmapSelectionMask {
+  const len = mask.width * mask.height;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = mask.data[i] > 0 ? 0 : 255;
+  }
+  return {
+    width: mask.width,
+    height: mask.height,
+    data: out,
+    bounds: computeMaskBounds(out, mask.width, mask.height)
+  };
+}
+
+export function translateSelectionMask(
+  mask: BitmapSelectionMask,
+  dx: number,
+  dy: number
+): BitmapSelectionMask {
+  const sx = Math.round(dx);
+  const sy = Math.round(dy);
+  const out = new Uint8Array(mask.width * mask.height);
+  if (Math.abs(sx) < mask.width && Math.abs(sy) < mask.height) {
+    const startX = Math.max(0, -sx);
+    const endX = Math.min(mask.width, mask.width - sx);
+    const startY = Math.max(0, -sy);
+    const endY = Math.min(mask.height, mask.height - sy);
+    for (let y = startY; y < endY; y++) {
+      const srcRow = y * mask.width;
+      const dstRow = (y + sy) * mask.width;
+      for (let x = startX; x < endX; x++) {
+        out[dstRow + x + sx] = mask.data[srcRow + x];
+      }
+    }
+  }
+  return {
+    width: mask.width,
+    height: mask.height,
+    data: out,
+    bounds: computeMaskBounds(out, mask.width, mask.height)
+  };
+}
+
+/**
+ * Clear (make transparent) all pixels selected by mask. Returns true if any pixel changed.
+ */
+export function clearSelectedPixels(
+  rgbaData: Uint8ClampedArray,
+  width: number,
+  height: number,
+  mask: BitmapSelectionMask
+): boolean {
+  if (mask.width !== width || mask.height !== height || !mask.bounds) return false;
+  let changed = false;
+  const { x: bx, y: by, width: bw, height: bh } = mask.bounds;
+  const endY = Math.min(height, by + bh);
+  const endX = Math.min(width, bx + bw);
+  for (let y = Math.max(0, by); y < endY; y++) {
+    const row = y * width;
+    for (let x = Math.max(0, bx); x < endX; x++) {
+      if (mask.data[row + x] === 0) continue;
+      const i = (row + x) * 4;
+      if (rgbaData[i + 3] !== 0 || rgbaData[i] !== 0 || rgbaData[i + 1] !== 0 || rgbaData[i + 2] !== 0) {
+        rgbaData[i] = 0;
+        rgbaData[i + 1] = 0;
+        rgbaData[i + 2] = 0;
+        rgbaData[i + 3] = 0;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/**
+ * Lift selected pixels into a floating buffer and clear them from the remaining layer buffer.
+ */
+export function extractSelectedPixels(
+  rgbaData: Uint8ClampedArray,
+  width: number,
+  height: number,
+  mask: BitmapSelectionMask
+): { floating: Uint8ClampedArray; remaining: Uint8ClampedArray; hasPixels: boolean } {
+  const floating = new Uint8ClampedArray(width * height * 4);
+  const remaining = new Uint8ClampedArray(rgbaData);
+  if (mask.width !== width || mask.height !== height || !mask.bounds) {
+    return { floating, remaining, hasPixels: false };
+  }
+  let hasPixels = false;
+  const { x: bx, y: by, width: bw, height: bh } = mask.bounds;
+  const endY = Math.min(height, by + bh);
+  const endX = Math.min(width, bx + bw);
+  for (let y = Math.max(0, by); y < endY; y++) {
+    const row = y * width;
+    for (let x = Math.max(0, bx); x < endX; x++) {
+      if (mask.data[row + x] === 0) continue;
+      const i = (row + x) * 4;
+      if (remaining[i + 3] > 0) {
+        floating[i] = remaining[i];
+        floating[i + 1] = remaining[i + 1];
+        floating[i + 2] = remaining[i + 2];
+        floating[i + 3] = remaining[i + 3];
+        remaining[i] = 0;
+        remaining[i + 1] = 0;
+        remaining[i + 2] = 0;
+        remaining[i + 3] = 0;
+        hasPixels = true;
+      }
+    }
+  }
+  return { floating, remaining, hasPixels };
+}
+
+/**
+ * Composite a shifted floating pixel buffer over a remaining layer buffer (source-over).
+ */
+export function compositeFloatingPixels(
+  baseData: Uint8ClampedArray,
+  floatingData: Uint8ClampedArray,
+  width: number,
+  height: number,
+  dx: number,
+  dy: number
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(baseData);
+  const shiftX = Math.round(dx);
+  const shiftY = Math.round(dy);
+  if (Math.abs(shiftX) >= width || Math.abs(shiftY) >= height) return out;
+
+  const startX = Math.max(0, -shiftX);
+  const endX = Math.min(width, width - shiftX);
+  const startY = Math.max(0, -shiftY);
+  const endY = Math.min(height, height - shiftY);
+
+  for (let sy = startY; sy < endY; sy++) {
+    const ty = sy + shiftY;
+    for (let sx = startX; sx < endX; sx++) {
+      const si = (sy * width + sx) * 4;
+      const sa = floatingData[si + 3] / 255;
+      if (sa <= 0) continue;
+      const ti = (ty * width + (sx + shiftX)) * 4;
+      const da = out[ti + 3] / 255;
+      const outA = sa + da * (1 - sa);
+      if (outA <= 0) continue;
+      const inv = 1 / outA;
+      out[ti] = Math.round((floatingData[si] * sa + out[ti] * da * (1 - sa)) * inv);
+      out[ti + 1] = Math.round((floatingData[si + 1] * sa + out[ti + 1] * da * (1 - sa)) * inv);
+      out[ti + 2] = Math.round((floatingData[si + 2] * sa + out[ti + 2] * da * (1 - sa)) * inv);
+      out[ti + 3] = Math.round(outA * 255);
+    }
+  }
+  return out;
+}
+
+/**
+ * Extract boundary pixel edge segments [x0, y0, x1, y1] for marching-ants rendering.
+ * Coalesces horizontal/vertical runs for lightweight Surface Pro 4 rendering.
+ */
+export function extractSelectionContourSegments(mask: BitmapSelectionMask): number[] {
+  const segs: number[] = [];
+  if (!mask.bounds) return segs;
+  const { width, height, data } = mask;
+  const { x: bx, y: by, width: bw, height: bh } = mask.bounds;
+  const x0 = Math.max(0, bx);
+  const y0 = Math.max(0, by);
+  const x1 = Math.min(width - 1, bx + bw - 1);
+  const y1 = Math.min(height - 1, by + bh - 1);
+
+  const isSel = (x: number, y: number) =>
+    x >= 0 && y >= 0 && x < width && y < height && data[y * width + x] > 0;
+
+  // Horizontal edges (top and bottom of selected pixels)
+  for (let y = y0; y <= y1; y++) {
+    let topRunStart = -1;
+    let botRunStart = -1;
+    for (let x = x0; x <= x1 + 1; x++) {
+      const cur = x <= x1 && isSel(x, y);
+      const topEdge = cur && !isSel(x, y - 1);
+      const botEdge = cur && !isSel(x, y + 1);
+      if (topEdge) {
+        if (topRunStart < 0) topRunStart = x;
+      } else if (topRunStart >= 0) {
+        segs.push(topRunStart, y, x, y);
+        topRunStart = -1;
+      }
+      if (botEdge) {
+        if (botRunStart < 0) botRunStart = x;
+      } else if (botRunStart >= 0) {
+        segs.push(botRunStart, y + 1, x, y + 1);
+        botRunStart = -1;
+      }
+    }
+  }
+  // Vertical edges (left and right of selected pixels)
+  for (let x = x0; x <= x1; x++) {
+    let leftRunStart = -1;
+    let rightRunStart = -1;
+    for (let y = y0; y <= y1 + 1; y++) {
+      const cur = y <= y1 && isSel(x, y);
+      const leftEdge = cur && !isSel(x - 1, y);
+      const rightEdge = cur && !isSel(x + 1, y);
+      if (leftEdge) {
+        if (leftRunStart < 0) leftRunStart = y;
+      } else if (leftRunStart >= 0) {
+        segs.push(x, leftRunStart, x, y);
+        leftRunStart = -1;
+      }
+      if (rightEdge) {
+        if (rightRunStart < 0) rightRunStart = y;
+      } else if (rightRunStart >= 0) {
+        segs.push(x + 1, rightRunStart, x + 1, y);
+        rightRunStart = -1;
+      }
+    }
+  }
+  return segs;
+}
+
+/**
  * Iterative scanline contiguous flood fill (no recursion stack overflow).
- * Returns true if any pixel changed.
+ * Respects optional selectionMask when present. Returns true if any pixel changed.
  */
 export function floodFillRgba(
   data: Uint8ClampedArray,
@@ -524,11 +1292,18 @@ export function floodFillRgba(
   startX: number,
   startY: number,
   fillRgba: [number, number, number, number],
-  tolerance = 24
+  tolerance = 24,
+  selectionMask?: BitmapSelectionMask | null
 ): boolean {
   const sx = Math.floor(startX);
   const sy = Math.floor(startY);
   if (sx < 0 || sy < 0 || sx >= width || sy >= height) return false;
+
+  const mask =
+    selectionMask && selectionMask.bounds && selectionMask.width === width && selectionMask.height === height
+      ? selectionMask.data
+      : null;
+  if (mask && mask[sy * width + sx] === 0) return false;
 
   const tol = clamp(Math.round(tolerance), 0, 255);
   const startIdx = (sy * width + sx) * 4;
@@ -544,6 +1319,7 @@ export function floodFillRgba(
   const matches = (x: number, y: number): boolean => {
     const p = y * width + x;
     if (visited[p]) return false;
+    if (mask && mask[p] === 0) return false;
     const i = p * 4;
     return (
       Math.abs(data[i] - tr) <= tol &&

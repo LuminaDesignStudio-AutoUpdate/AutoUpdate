@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  BitmapBrushPresetId,
   BitmapBrushSettings,
   BitmapEraserSettings,
   BitmapFillSettings,
   BitmapLayer,
   BitmapNotebook,
+  BitmapSelectionMask,
+  BitmapSymmetrySettings,
   BitmapToolId,
+  BitmapWandSettings,
   ColorTarget,
   CustomSwatch,
   DisplayUnit,
@@ -39,13 +43,19 @@ import { createDefaultStyle } from "../core/shapes";
 import {
   addNotebookPage,
   addPageLayer,
+  clearSelectedPixels,
   computeDefaultNotebookPixelSize,
   createBitmapNotebook,
   createBitmapNotebookPath,
   deleteNotebookPage,
   deletePageLayer,
   duplicateNotebookPage,
+  getActiveLayer,
+  getActivePage,
+  getBrushPreset,
   invalidateNotebookComposite,
+  invertSelectionMask,
+  loadLayerToCanvas,
   renameNotebookPage,
   renamePageLayer,
   reorderPageLayer,
@@ -306,19 +316,43 @@ export function useEditorStore() {
   const [activeBitmapTool, setActiveBitmapTool] = useState<BitmapToolId>("bitmap-brush");
   const [activeBitmapNotebookId, setActiveBitmapNotebookId] = useState<string | null>(null);
   const [bitmapBrush, setBitmapBrush] = useState<BitmapBrushSettings>({
+    presetId: "hard-round",
     size: 18,
-    hardness: 0.75,
+    hardness: 1.0,
     opacity: 1,
-    pressureEnabled: true
+    angle: 0,
+    pressureEnabled: true,
+    pressureSize: true,
+    pressureOpacity: false,
+    pressureCurve: "linear",
+    minSizeRatio: 0.15
   });
   const [bitmapEraser, setBitmapEraser] = useState<BitmapEraserSettings>({
+    presetId: "hard-round",
     size: 24,
     hardness: 0.8,
-    opacity: 1
+    opacity: 1,
+    angle: 0,
+    pressureSize: false,
+    pressureOpacity: false,
+    pressureCurve: "linear",
+    minSizeRatio: 0.15
   });
   const [bitmapFill, setBitmapFill] = useState<BitmapFillSettings>({
     tolerance: 24
   });
+  const [bitmapWand, setBitmapWand] = useState<BitmapWandSettings>({
+    tolerance: 32
+  });
+  const [bitmapSymmetry, setBitmapSymmetry] = useState<BitmapSymmetrySettings>({
+    mode: "off",
+    radialSpokes: 6,
+    centerX: 0.5,
+    centerY: 0.5
+  });
+  const [bitmapSelection, setBitmapSelection] = useState<BitmapSelectionMask | null>(null);
+  const [bitmapHudMessage, setBitmapHudMessage] = useState<string | null>(null);
+  const bitmapHudTimerRef = useRef<number | null>(null);
 
   const doc = history.present;
   const gridSize = useMemo(
@@ -2146,6 +2180,105 @@ export function useEditorStore() {
     [updateActiveBitmapNotebook]
   );
 
+  const showBitmapHud = useCallback((message: string) => {
+    setBitmapHudMessage(message);
+    if (bitmapHudTimerRef.current !== null) {
+      window.clearTimeout(bitmapHudTimerRef.current);
+    }
+    bitmapHudTimerRef.current = window.setTimeout(() => {
+      bitmapHudTimerRef.current = null;
+      setBitmapHudMessage(null);
+    }, 1200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (bitmapHudTimerRef.current !== null) {
+        window.clearTimeout(bitmapHudTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setBitmapSelection(null);
+  }, [activeBitmapNotebook?.id, studioMode]);
+
+  const applyBitmapBrushPreset = useCallback(
+    (target: "brush" | "eraser", presetId: BitmapBrushPresetId) => {
+      const preset = getBrushPreset(presetId);
+      if (target === "brush") {
+        setBitmapBrush((prev) => ({
+          ...prev,
+          presetId: preset.id,
+          hardness: preset.hardness,
+          angle: preset.angle,
+          pressureSize: preset.defaultPressureSize,
+          pressureEnabled: preset.defaultPressureSize,
+          pressureOpacity: preset.defaultPressureOpacity
+        }));
+      } else {
+        setBitmapEraser((prev) => ({
+          ...prev,
+          presetId: preset.id,
+          hardness: preset.hardness,
+          angle: preset.angle
+        }));
+      }
+      showBitmapHud(`${target === "brush" ? "Brush" : "Eraser"}: ${preset.name}`);
+    },
+    [showBitmapHud]
+  );
+
+  const clearBitmapSelection = useCallback(() => {
+    setBitmapSelection(null);
+  }, []);
+
+  const invertBitmapSelection = useCallback(() => {
+    const nb = activeBitmapNotebook;
+    if (!nb) return;
+    setBitmapSelection((prev) => {
+      if (!prev || prev.width !== nb.pixelWidth || prev.height !== nb.pixelHeight) {
+        const full = new Uint8Array(nb.pixelWidth * nb.pixelHeight);
+        full.fill(255);
+        return {
+          width: nb.pixelWidth,
+          height: nb.pixelHeight,
+          data: full,
+          bounds: { x: 0, y: 0, width: nb.pixelWidth, height: nb.pixelHeight }
+        };
+      }
+      return invertSelectionMask(prev);
+    });
+    showBitmapHud("Inverted selection");
+  }, [activeBitmapNotebook, showBitmapHud]);
+
+  const clearSelectedBitmapPixels = useCallback(() => {
+    const nb = activeBitmapNotebook;
+    const mask = bitmapSelection;
+    if (!nb || !mask?.bounds) return;
+    const page = getActivePage(nb);
+    const layer = getActiveLayer(nb);
+    if (!page.visible || !layer.visible) {
+      setStatusMessage("Active raster layer or page is hidden — unhide it to edit");
+      return;
+    }
+    if (layer.locked) {
+      setStatusMessage(`Layer "${layer.name}" is locked — unlock it in Layers to edit`);
+      return;
+    }
+    void loadLayerToCanvas(nb, layer).then((workCanvas) => {
+      const wctx = workCanvas.getContext("2d");
+      if (!wctx) return;
+      const imgData = wctx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+      const changed = clearSelectedPixels(imgData.data, workCanvas.width, workCanvas.height, mask);
+      if (changed) {
+        wctx.putImageData(imgData, 0, 0);
+        commitBitmapLayerImage(nb.id, layer.id, workCanvas.toDataURL("image/png"), "Cleared selected raster pixels");
+        showBitmapHud("Cleared selection");
+      }
+    });
+  }, [activeBitmapNotebook, bitmapSelection, commitBitmapLayerImage, showBitmapHud]);
+
   return useMemo(() => ({
     doc,
     history,
@@ -2330,6 +2463,18 @@ export function useEditorStore() {
     setBitmapEraser,
     bitmapFill,
     setBitmapFill,
+    bitmapWand,
+    setBitmapWand,
+    bitmapSymmetry,
+    setBitmapSymmetry,
+    bitmapSelection,
+    setBitmapSelection,
+    clearBitmapSelection,
+    invertBitmapSelection,
+    clearSelectedBitmapPixels,
+    applyBitmapBrushPreset,
+    bitmapHudMessage,
+    showBitmapHud,
     createNewBitmapNotebook,
     importImageAsBitmapNotebook,
     updateActiveBitmapNotebook,
@@ -2479,6 +2624,15 @@ export function useEditorStore() {
     bitmapBrush,
     bitmapEraser,
     bitmapFill,
+    bitmapWand,
+    bitmapSymmetry,
+    bitmapSelection,
+    clearBitmapSelection,
+    invertBitmapSelection,
+    clearSelectedBitmapPixels,
+    applyBitmapBrushPreset,
+    bitmapHudMessage,
+    showBitmapHud,
     createNewBitmapNotebook,
     importImageAsBitmapNotebook,
     updateActiveBitmapNotebook,

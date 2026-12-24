@@ -69,6 +69,19 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ]
   },
   {
+    title: "Bitmap Studio",
+    items: [
+      { label: "Brush / Eraser / Fill", keys: ["B", "E", "K"] },
+      { label: "Lasso / Magic Wand / Move", keys: ["L", "W", "V"] },
+      { label: "Eyedropper (or hold with Brush/Fill)", keys: ["I", "Alt"] },
+      { label: "Resize Brush / Eraser", keys: ["[", "]"] },
+      { label: "Adjust Brush Hardness", keys: ["Shift", "[ / ]"] },
+      { label: "Set Opacity (1–9, 0 = 100%, or 2 digits)", keys: ["1–0"] },
+      { label: "Deselect Raster Mask", keys: ["Ctrl", "D"] },
+      { label: "Clear Selected Pixels", keys: ["Del"] }
+    ]
+  },
+  {
     title: "View & Canvas",
     items: [
       { keys: ["Ctrl", "0"], label: "Fit Artboard to View" },

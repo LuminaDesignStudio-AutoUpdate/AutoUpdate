@@ -43,8 +43,31 @@ export type BitmapToolId =
   | "bitmap-brush"
   | "bitmap-eraser"
   | "bitmap-fill"
+  | "bitmap-lasso"
+  | "bitmap-wand"
   | "bitmap-move"
   | "bitmap-eyedropper";
+
+export type BitmapBrushPresetId =
+  | "hard-round"
+  | "soft-airbrush"
+  | "inking-pen"
+  | "flat-chisel"
+  | "textured-charcoal"
+  | "pixel-sharp";
+
+export type BitmapPressureCurve = "soft" | "linear" | "firm";
+
+export type BitmapSymmetryMode = "off" | "vertical" | "horizontal" | "quad" | "radial";
+
+export interface BitmapSelectionMask {
+  width: number;
+  height: number;
+  /** 0 = unselected, 255 = selected, row-major length width * height. */
+  data: Uint8Array;
+  /** Tight pixel bounding box of selected pixels, or null when empty. */
+  bounds: Rect | null;
+}
 
 export type BitmapBlendMode = "source-over" | "multiply" | "screen" | "overlay";
 
@@ -78,20 +101,47 @@ export interface BitmapNotebook {
 }
 
 export interface BitmapBrushSettings {
+  presetId: BitmapBrushPresetId;
   size: number;
   hardness: number;
   opacity: number;
+  /** Tip rotation in degrees (used by flat-chisel and charcoal). */
+  angle: number;
+  /** Backward-compatible alias for pressureSize. */
   pressureEnabled: boolean;
+  pressureSize: boolean;
+  pressureOpacity: boolean;
+  pressureCurve: BitmapPressureCurve;
+  /** Minimum size ratio (0.05..1) at lightest pen pressure. */
+  minSizeRatio: number;
 }
 
 export interface BitmapEraserSettings {
+  presetId: BitmapBrushPresetId;
   size: number;
   hardness: number;
   opacity: number;
+  angle: number;
+  pressureSize: boolean;
+  pressureOpacity: boolean;
+  pressureCurve: BitmapPressureCurve;
+  minSizeRatio: number;
 }
 
 export interface BitmapFillSettings {
   tolerance: number;
+}
+
+export interface BitmapWandSettings {
+  tolerance: number;
+}
+
+export interface BitmapSymmetrySettings {
+  mode: BitmapSymmetryMode;
+  radialSpokes: number;
+  /** Normalized center position (0..1) inside the active notebook. */
+  centerX: number;
+  centerY: number;
 }
 
 export type TextFontWeight = 400 | 600 | 700 | 900;

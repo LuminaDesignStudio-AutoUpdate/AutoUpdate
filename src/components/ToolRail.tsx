@@ -90,15 +90,33 @@ const FillBucketIcon: React.FC = () => (
   </svg>
 );
 
+const LassoToolIcon: React.FC = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M7 22a5 5 0 0 1-2-4" />
+    <path d="M3.3 14A6.8 6.8 0 0 1 2 10c0-4.4 4.5-8 10-8s10 3.6 10 8-4.5 8-10 8a12 12 0 0 1-5-1" />
+    <circle cx="5" cy="16" r="2" />
+  </svg>
+);
+
+const MagicWandIcon: React.FC = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <path d="m15 4-1 2 2 1-2 1 1 2-2-1-1 2-1-2-2 1 1-2-2-1 2-1-1-2 2 1 1-2 1 2Z" />
+    <path d="m3 21 9-9" />
+    <path d="M18 11v2M20 12h-2" />
+  </svg>
+);
+
 const BITMAP_TOOL_GROUPS: BitmapToolDef[][] = [
   [
-    { id: "bitmap-brush", label: "Brush Tool", shortcut: "B", tip: "Paint smooth strokes on active raster layer (stylus pressure supported)", icon: <BrushToolIcon /> },
-    { id: "bitmap-eraser", label: "Eraser Tool", shortcut: "E", tip: "Erase pixels on the active raster layer", icon: <EraserToolIcon /> },
-    { id: "bitmap-fill", label: "Fill Bucket", shortcut: "K", tip: "Contiguous flood fill with tolerance on the active raster layer", icon: <FillBucketIcon /> }
+    { id: "bitmap-brush", label: "Brush Tool", shortcut: "B", tip: "Paint smooth strokes on active raster layer ([ / ] size, Alt to sample color)", icon: <BrushToolIcon /> },
+    { id: "bitmap-eraser", label: "Eraser Tool", shortcut: "E", tip: "Erase pixels on active raster layer ([ / ] size, stylus pressure supported)", icon: <EraserToolIcon /> },
+    { id: "bitmap-fill", label: "Fill Bucket", shortcut: "K", tip: "Contiguous flood fill with tolerance (clips to selection, Alt to sample)", icon: <FillBucketIcon /> }
   ],
   [
-    { id: "bitmap-move", label: "Move Layer", shortcut: "V", tip: "Reposition pixel content on the active raster layer", icon: <SelectIcon /> },
-    { id: "bitmap-eyedropper", label: "Eyedropper", shortcut: "I", tip: "Sample a color directly from the composited canvas", icon: <EyedropperIcon /> }
+    { id: "bitmap-lasso", label: "Lasso Select", shortcut: "L", tip: "Freehand raster selection (Shift adds, Alt subtracts, Ctrl+D deselects)", icon: <LassoToolIcon /> },
+    { id: "bitmap-wand", label: "Magic Wand", shortcut: "W", tip: "Select contiguous similar pixels (Shift adds, Alt subtracts)", icon: <MagicWandIcon /> },
+    { id: "bitmap-move", label: "Move / Lift", shortcut: "V", tip: "Move selected pixels (or whole active layer) without flattening", icon: <SelectIcon /> },
+    { id: "bitmap-eyedropper", label: "Eyedropper", shortcut: "I", tip: "Sample color with live loupe (or hold Alt with Brush / Fill)", icon: <EyedropperIcon /> }
   ]
 ];
 
