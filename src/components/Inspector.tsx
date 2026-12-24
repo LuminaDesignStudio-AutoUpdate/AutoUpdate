@@ -1,0 +1,1361 @@
+import { propsEqualIgnoringViewport } from "./memoCompare";
+import React, { useEffect, useRef, useState } from "react";
+import type { EditorStore } from "../state/editorStore";
+import type { FillGradient, StrokeCap, StrokeJoin, TextFontStyle, TextFontWeight } from "../types/document";
+import { getSelectionBounds, scalePathAround, translatePath } from "../core/math";
+import { pxToUnitInput, unitToPx } from "../core/units";
+import { DEFAULT_LIBRARY_ID, serializeSwatchLibraryToJson } from "../core/swatchLibraries";
+import {
+  ensureFontLoaded,
+  getAllFontFamilies,
+  isFontLoaded,
+  registerCustomFont
+} from "../core/textOutlines";
+import { initTauriFontFolder, linkBrowserFontsFolder } from "../bridge/fonts";
+import { ColorPicker } from "./ColorPicker";
+import { LayersPanel } from "./LayersPanel";
+import { DockablePanel } from "./DockablePanel";
+import { PathfinderPanel } from "./PathfinderPanel";
+import { AlignPanel } from "./AlignPanel";
+import { GradientPanel } from "./GradientPanel";
+import { type PanelGroup, type PanelId, type PanelLayoutController } from "../state/panelLayout";
+import type { SelectSimilarMode } from "../core/selectSimilar";
+
+const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutController }> = ({ store, panelLayout }) => {
+  const { activeStyle, selectedPaths, selectedPathIds, colorTarget } = store;
+  const unit = store.doc.artboard.unit;
+  const [swatchSearch, setSwatchSearch] = useState("");
+  const [selectedSwatchId, setSelectedSwatchId] = useState<string | null>(null);
+  const [newLibOpen, setNewLibOpen] = useState(false);
+  const [newLibName, setNewLibName] = useState("");
+  const swatchImportRef = useRef<HTMLInputElement | null>(null);
+  const bitmapImageImportRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportBitmapImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? "");
+      if (!dataUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        const baseName = file.name.replace(/\.[^.]+$/, "") || "Imported Image";
+        store.importImageAsBitmapNotebook(dataUrl, img.naturalWidth || 512, img.naturalHeight || 512, baseName);
+      };
+      img.onerror = () => {
+        store.setStatusMessage("Could not decode image file");
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+  const [, setFontVersion] = useState(0);
+  const [fontFilter, setFontFilter] = useState("");
+  const [linkedFolderLabel, setLinkedFolderLabel] = useState<string | null>(null);
+  const fontFileRef = useRef<HTMLInputElement | null>(null);
+  const [swatchCreatorOpen, setSwatchCreatorOpen] = useState(false);
+  const [swatchDraftHex, setSwatchDraftHex] = useState("#2ef2d6");
+  const [swatchDraftName, setSwatchDraftName] = useState("");
+  const [swatchDraftKind, setSwatchDraftKind] = useState<"solid" | "gradient">("solid");
+
+  const activeGradient: FillGradient | null =
+    selectedPaths.find((p) => p.fillGradient && p.fillGradient.stops.length > 0)?.fillGradient ?? null;
+
+  const gradientToCss = (grad: FillGradient): string => {
+    const stops = [...grad.stops]
+      .sort((a, b) => a.offset - b.offset)
+      .map((s) => `${s.color} ${Math.round(s.offset * 100)}%`)
+      .join(", ");
+    return grad.type === "radial"
+      ? `radial-gradient(circle, ${stops})`
+      : `linear-gradient(135deg, ${stops})`;
+  };
+
+  const openSwatchCreator = () => {
+    setSwatchDraftHex(store.activePickedColor || "#2ef2d6");
+    setSwatchDraftName("");
+    setSwatchDraftKind(activeGradient ? "gradient" : "solid");
+    setSwatchCreatorOpen(true);
+  };
+
+  const handleAddCustomSwatch = () => {
+    if (swatchDraftKind === "gradient" && activeGradient) {
+      const firstHex = activeGradient.stops[0]?.color || swatchDraftHex;
+      store.addCustomSwatch(firstHex, swatchDraftName.trim() || "Custom Gradient", activeGradient);
+    } else {
+      store.addCustomSwatch(swatchDraftHex, swatchDraftName.trim() || undefined);
+    }
+    setSwatchCreatorOpen(false);
+    setSwatchDraftName("");
+  };
+
+  useEffect(() => {
+    let cleanup: (() => void) | null = null;
+    let active = true;
+    void initTauriFontFolder(({ dir, count }) => {
+      if (!active) return;
+      setLinkedFolderLabel(`${count} in Fonts`);
+      setFontVersion((v) => v + 1);
+      store.setStatusMessage(`Watching Fonts folder (${count} font${count === 1 ? "" : "s"}): ${dir}`);
+    })
+      .then((unlisten) => {
+        if (!active) unlisten();
+        else cleanup = unlisten;
+      })
+      .catch(() => {
+        // Not running in Tauri or Fonts dir unavailable
+      });
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, []);
+
+  const bounds = getSelectionBounds(selectedPaths);
+  const posStep = unit === "mm" ? 1 : 0.05;
+  const strokeStep = unit === "mm" ? 0.25 : 0.01;
+
+  const hasMeshSelected = selectedPaths.some((p) => Boolean(p.mesh));
+  const showMeshControls = store.activeTool === "mesh" || hasMeshSelected;
+  const isMeshColorTarget = store.activeTool === "mesh" && store.selectedMeshNodes.length > 0;
+  const colorTargetLabel = isMeshColorTarget
+    ? `Mesh Node (${store.selectedMeshNodes.length})`
+    : colorTarget === "fill"
+      ? "Fill"
+      : "Stroke";
+
+  const applyTransformNumber = (axis: "x" | "y" | "w" | "h", rawVal: string) => {
+    const valUnit = Number(rawVal);
+    if (!Number.isFinite(valUnit) || !bounds || selectedPaths.length === 0) return;
+    const valPx = unitToPx(valUnit, unit);
+
+    store.commitDoc((prev) => ({
+      ...prev,
+      paths: prev.paths.map((p) => {
+        if (!selectedPathIds.has(p.id) || p.locked) return p;
+        if (axis === "x") return translatePath(p, valPx - bounds.x, 0);
+        if (axis === "y") return translatePath(p, 0, valPx - bounds.y);
+        if (axis === "w" && bounds.width > 0.1 && valPx > 0.5) {
+          return scalePathAround(p, { x: bounds.x, y: bounds.y }, valPx / bounds.width, 1);
+        }
+        if (axis === "h" && bounds.height > 0.1 && valPx > 0.5) {
+          return scalePathAround(p, { x: bounds.x, y: bounds.y }, 1, valPx / bounds.height);
+        }
+        return p;
+      })
+    }));
+  };
+
+  const handleLoadLocalFont = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const opt = await registerCustomFont(file.name, buf);
+      setFontVersion((v) => v + 1);
+      store.updateSelectedText({ fontFamily: opt.id });
+      store.setStatusMessage(`Loaded offline font: ${opt.label}`);
+    } catch (err) {
+      store.setStatusMessage(`Font load failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const handleLinkFontsFolder = async () => {
+    try {
+      const res = await linkBrowserFontsFolder();
+      if (!res) return;
+      setLinkedFolderLabel(`${res.count} in ${res.folderName}`);
+      setFontVersion((v) => v + 1);
+      store.setStatusMessage(
+        `Linked Fonts folder "${res.folderName}" — indexed ${res.count} font${res.count === 1 ? "" : "s"} (lazy-loaded on demand)`
+      );
+    } catch (err) {
+      store.setStatusMessage(
+        `Fonts folder link failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  };
+
+  const handleSelectFontFamily = async (fontId: string) => {
+    if (!isFontLoaded(fontId)) {
+      store.setStatusMessage("Loading font on demand…");
+      const ok = await ensureFontLoaded(fontId);
+      setFontVersion((v) => v + 1);
+      if (!ok) {
+        store.setStatusMessage("Could not parse selected font file");
+        return;
+      }
+    }
+    store.updateSelectedText({ fontFamily: fontId });
+  };
+
+  // Display layers top-to-bottom (reverse of draw order)
+  const fontOptions = getAllFontFamilies();
+  const t = store.activeTextData;
+
+  const renderPanelContent = (id: PanelId): { badge?: React.ReactNode; className?: string; body: React.ReactNode } => {
+    switch (id) {
+      case "properties":
+        return {
+          badge: selectedPaths.length > 0 ? `${selectedPaths.length} selected` : "Defaults",
+          body: (
+            <div className="panel-body">
+          {store.studioMode === "bitmap" && (
+            <div className="bitmap-options-card" data-testid="bitmap-options-card">
+              <div className="bitmap-options-head">
+                <span className="prop-label">Bitmap Studio</span>
+                <span className="mono-val">
+                  {store.activeBitmapNotebook
+                    ? `${store.activeBitmapNotebook.pixelWidth}×${store.activeBitmapNotebook.pixelHeight} px`
+                    : "No notebook"}
+                </span>
+              </div>
+
+              <div className="bitmap-notebook-actions">
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => store.createNewBitmapNotebook({ switchToBitmap: true })}
+                  title="Create a new blank artboard-sized Bitmap Notebook"
+                >
+                  + New Notebook
+                </button>
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => bitmapImageImportRef.current?.click()}
+                  title="Import a PNG or JPG image into a new Bitmap Notebook"
+                >
+                  Import PNG/JPG
+                </button>
+                <input
+                  ref={bitmapImageImportRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  style={{ display: "none" }}
+                  onChange={handleImportBitmapImageFile}
+                />
+              </div>
+
+              {store.activeBitmapTool === "bitmap-brush" && (
+                <div className="bitmap-tool-sliders">
+                  <label className="slider-row">
+                    <div className="slider-label-row">
+                      <span>Brush Size</span>
+                      <span className="mono-val">{Math.round(store.bitmapBrush.size)} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={1}
+                      max={200}
+                      step={1}
+                      value={store.bitmapBrush.size}
+                      onChange={(e) => store.setBitmapBrush((b) => ({ ...b, size: Number(e.target.value) }))}
+                    />
+                  </label>
+                  <label className="slider-row">
+                    <div className="slider-label-row">
+                      <span>Hardness</span>
+                      <span className="mono-val">{Math.round(store.bitmapBrush.hardness * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={Math.round(store.bitmapBrush.hardness * 100)}
+                      onChange={(e) => store.setBitmapBrush((b) => ({ ...b, hardness: Number(e.target.value) / 100 }))}
+                    />
+                  </label>
+                  <label className="slider-row">
+                    <div className="slider-label-row">
+                      <span>Opacity</span>
+                      <span className="mono-val">{Math.round(store.bitmapBrush.opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={1}
+                      max={100}
+                      step={1}
+                      value={Math.round(store.bitmapBrush.opacity * 100)}
+                      onChange={(e) => store.setBitmapBrush((b) => ({ ...b, opacity: Number(e.target.value) / 100 }))}
+                    />
+                  </label>
+                  <label className="bitmap-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={store.bitmapBrush.pressureEnabled}
+                      onChange={(e) => store.setBitmapBrush((b) => ({ ...b, pressureEnabled: e.target.checked }))}
+                    />
+                    <span>Stylus pressure (size &amp; opacity)</span>
+                  </label>
+                </div>
+              )}
+
+              {store.activeBitmapTool === "bitmap-eraser" && (
+                <div className="bitmap-tool-sliders">
+                  <label className="slider-row">
+                    <div className="slider-label-row">
+                      <span>Eraser Size</span>
+                      <span className="mono-val">{Math.round(store.bitmapEraser.size)} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={1}
+                      max={200}
+                      step={1}
+                      value={store.bitmapEraser.size}
+                      onChange={(e) => store.setBitmapEraser((er) => ({ ...er, size: Number(e.target.value) }))}
+                    />
+                  </label>
+                  <label className="slider-row">
+                    <div className="slider-label-row">
+                      <span>Hardness</span>
+                      <span className="mono-val">{Math.round(store.bitmapEraser.hardness * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={Math.round(store.bitmapEraser.hardness * 100)}
+                      onChange={(e) => store.setBitmapEraser((er) => ({ ...er, hardness: Number(e.target.value) / 100 }))}
+                    />
+                  </label>
+                  <label className="slider-row">
+                    <div className="slider-label-row">
+                      <span>Opacity</span>
+                      <span className="mono-val">{Math.round(store.bitmapEraser.opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={1}
+                      max={100}
+                      step={1}
+                      value={Math.round(store.bitmapEraser.opacity * 100)}
+                      onChange={(e) => store.setBitmapEraser((er) => ({ ...er, opacity: Number(e.target.value) / 100 }))}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {store.activeBitmapTool === "bitmap-fill" && (
+                <div className="bitmap-tool-sliders">
+                  <label className="slider-row">
+                    <div className="slider-label-row">
+                      <span>Fill Tolerance</span>
+                      <span className="mono-val">{store.bitmapFill.tolerance}</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={0}
+                      max={255}
+                      step={1}
+                      value={store.bitmapFill.tolerance}
+                      onChange={(e) => store.setBitmapFill({ tolerance: Number(e.target.value) })}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {store.activeBitmapTool === "bitmap-move" && (
+                <div className="bitmap-tool-hint">Drag on the canvas to move pixels on the active raster layer.</div>
+              )}
+
+              {store.activeBitmapTool === "bitmap-eyedropper" && (
+                <div className="bitmap-tool-hint">Click anywhere on the canvas to sample color into the active swatch.</div>
+              )}
+            </div>
+          )}
+
+          {store.studioMode === "vector" && store.activeTool === "pencil" && (
+            <div className="pencil-smoothing-card" data-testid="pencil-smoothing-card">
+              <div className="pencil-smoothing-head">
+                <span className="prop-label">Pencil Smoothing</span>
+                <span className="mono-val">{store.pencilSmoothing} / 10</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={10}
+                step={1}
+                aria-label="Pencil Smoothing"
+                value={store.pencilSmoothing}
+                onChange={(e) => store.setPencilSmoothing(Number(e.target.value))}
+              />
+              <div className="pencil-smoothing-ends">
+                <span>Accurate</span>
+                <span>Smooth</span>
+              </div>
+            </div>
+          )}
+
+          {/* Fill & Stroke Target Pills */}
+          <div className="prop-row">
+            <button
+              type="button"
+              className={`target-chip ${colorTarget === "fill" && !isMeshColorTarget ? "active" : ""}`}
+              onClick={() => store.setColorTarget("fill")}
+            >
+              <span
+                className="chip-dot"
+                style={{ background: activeStyle.fill ?? "transparent" }}
+              />
+              <span>Fill</span>
+            </button>
+            <div className="color-controls">
+              <span className="hex-text">{activeStyle.fill ?? "None"}</span>
+              <button
+                type="button"
+                className={`mini-btn ${activeStyle.fill === null ? "active" : ""}`}
+                onClick={() =>
+                  store.updateSelectedStyle({ fill: activeStyle.fill ? null : "#a855f7" })
+                }
+              >
+                {activeStyle.fill ? "None" : "Enable"}
+              </button>
+            </div>
+          </div>
+
+          <div className="prop-row">
+            <button
+              type="button"
+              className={`target-chip ${colorTarget === "stroke" && !isMeshColorTarget ? "active" : ""}`}
+              onClick={() => store.setColorTarget("stroke")}
+            >
+              <span
+                className="chip-dot stroke-dot"
+                style={{ borderColor: activeStyle.stroke ?? "#6d5c99" }}
+              />
+              <span>Stroke</span>
+            </button>
+            <div className="color-controls">
+              <span className="hex-text">{activeStyle.stroke ?? "None"}</span>
+              <button
+                type="button"
+                className={`mini-btn ${activeStyle.stroke === null ? "active" : ""}`}
+                onClick={() =>
+                  store.updateSelectedStyle({ stroke: activeStyle.stroke ? null : "#0f172a" })
+                }
+              >
+                {activeStyle.stroke ? "None" : "Enable"}
+              </button>
+            </div>
+          </div>
+
+          {/* Stroke Width & Opacity */}
+          <div className="prop-grid-2">
+            <label className="num-field">
+              <span>Width ({unit})</span>
+              <input
+                type="number"
+                min={0}
+                step={strokeStep}
+                value={pxToUnitInput(activeStyle.strokeWidth, unit)}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (!Number.isFinite(val)) return;
+                  store.updateSelectedStyle({ strokeWidth: Math.max(0, unitToPx(val, unit)) });
+                }}
+              />
+            </label>
+            <label className="num-field">
+              <span>Opacity %</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(activeStyle.opacity * 100)}
+                onChange={(e) =>
+                  store.updateSelectedStyle({
+                    opacity: Math.max(0, Math.min(100, Number(e.target.value))) / 100
+                  })
+                }
+              />
+            </label>
+          </div>
+
+          {/* Cap & Join */}
+          <div className="prop-grid-2">
+            <label className="num-field">
+              <span>Cap</span>
+              <select
+                value={activeStyle.strokeCap}
+                onChange={(e) =>
+                  store.updateSelectedStyle({ strokeCap: e.target.value as StrokeCap })
+                }
+              >
+                <option value="butt">Butt</option>
+                <option value="round">Round</option>
+                <option value="square">Square</option>
+              </select>
+            </label>
+            <label className="num-field">
+              <span>Join</span>
+              <select
+                value={activeStyle.strokeJoin}
+                onChange={(e) =>
+                  store.updateSelectedStyle({ strokeJoin: e.target.value as StrokeJoin })
+                }
+              >
+                <option value="miter">Miter</option>
+                <option value="round">Round</option>
+                <option value="bevel">Bevel</option>
+              </select>
+            </label>
+          </div>
+
+          {/* Transform X, Y, W, H in active unit */}
+          {bounds && (
+            <>
+              <div className="prop-grid-2">
+                <label className="num-field">
+                  <span>X ({unit})</span>
+                  <input
+                    type="number"
+                    step={posStep}
+                    value={pxToUnitInput(bounds.x, unit)}
+                    onChange={(e) => applyTransformNumber("x", e.target.value)}
+                  />
+                </label>
+                <label className="num-field">
+                  <span>Y ({unit})</span>
+                  <input
+                    type="number"
+                    step={posStep}
+                    value={pxToUnitInput(bounds.y, unit)}
+                    onChange={(e) => applyTransformNumber("y", e.target.value)}
+                  />
+                </label>
+                <label className="num-field">
+                  <span>W ({unit})</span>
+                  <input
+                    type="number"
+                    min={0.01}
+                    step={posStep}
+                    value={pxToUnitInput(bounds.width, unit)}
+                    onChange={(e) => applyTransformNumber("w", e.target.value)}
+                  />
+                </label>
+                <label className="num-field">
+                  <span>H ({unit})</span>
+                  <input
+                    type="number"
+                    min={0.01}
+                    step={posStep}
+                    value={pxToUnitInput(bounds.height, unit)}
+                    onChange={(e) => applyTransformNumber("h", e.target.value)}
+                  />
+                </label>
+              </div>
+
+              {(store.canGroup || store.canUngroup) && (
+                <div className="prop-grid-2">
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={!store.canGroup}
+                    onClick={store.groupSelection}
+                    title="Group selected objects (Ctrl+G)"
+                  >
+                    Group
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={!store.canUngroup}
+                    onClick={store.ungroupSelection}
+                    title="Ungroup selected objects (Ctrl+Shift+G)"
+                  >
+                    Ungroup
+                  </button>
+                </div>
+              )}
+
+              {(store.canClipMask || store.canReleaseClipMask) && (
+                <div className="prop-grid-2">
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={!store.canClipMask}
+                    onClick={store.makeClippingMask}
+                    title="Make Clipping Mask using topmost shape (Ctrl+7)"
+                  >
+                    Clip Mask
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={!store.canReleaseClipMask}
+                    onClick={store.releaseClippingMask}
+                    title="Release Clipping Mask (Ctrl+Alt+7)"
+                  >
+                    Release Clip
+                  </button>
+                </div>
+              )}
+
+              {(store.canCompound || store.canReleaseCompound) && (
+                <div className="prop-grid-2">
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={!store.canCompound}
+                    onClick={store.makeCompoundPath}
+                    title="Combine selected paths into one Compound Path (Ctrl+8)"
+                  >
+                    Compound
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={!store.canReleaseCompound}
+                    onClick={store.releaseCompoundPath}
+                    title="Release Compound Path back into individual paths (Ctrl+Alt+8)"
+                  >
+                    Release Cmpd
+                  </button>
+                </div>
+              )}
+
+              {selectedPaths.some((p) => p.kind !== "path" && p.kind !== "text") && (
+                <button
+                  type="button"
+                  className="full-btn"
+                  onClick={store.convertSelectedToPath}
+                  title="Mark shape as freeform editable Bézier path"
+                >
+                  Convert Shape to Path
+                </button>
+              )}
+            </>
+          )}
+        
+          {/* Select Similar (Ctrl+Alt+A) */}
+          <div className="select-similar-box">
+            <div className="subpanel-title">Select Similar (Ctrl+Alt+A)</div>
+            <div className="select-similar-row">
+              <select
+                className="select-input"
+                value={store.selectSimilarMode}
+                aria-label="Select Similar match mode"
+                onChange={(e) => store.setSelectSimilarMode(e.target.value as SelectSimilarMode)}
+              >
+                <option value="fillAndStroke">Fill &amp; Stroke</option>
+                <option value="fill">Fill Color</option>
+                <option value="stroke">Stroke Color</option>
+                <option value="strokeWeight">Stroke Weight</option>
+                <option value="fillStrokeWeight">Fill + Stroke + Weight</option>
+              </select>
+              <button
+                type="button"
+                className="mini-btn"
+                disabled={selectedPaths.length === 0}
+                onClick={() => store.selectSimilar()}
+                title="Select all visible unlocked objects matching this attribute (Ctrl+Alt+A)"
+              >
+                Select
+              </button>
+            </div>
+          </div>
+
+          {/* Gradient Mesh controls when Mesh tool or meshed object is active */}
+          {showMeshControls && (
+            <div className="mesh-inline-wrap">
+              <div className="subpanel-title">Gradient Mesh</div>
+              <div className="panel-body">
+            {!hasMeshSelected ? (
+              <button
+                type="button"
+                className="full-btn accent-btn"
+                disabled={selectedPaths.filter((p) => p.closed && p.kind !== "text").length === 0}
+                onClick={store.initMeshOnSelected}
+              >
+                Create 3 × 3 Gradient Mesh
+              </button>
+            ) : (
+              <div className="prop-grid-3">
+                <button type="button" className="mini-btn" onClick={store.addMeshRowToSelected}>
+                  + Row
+                </button>
+                <button type="button" className="mini-btn" onClick={store.addMeshColToSelected}>
+                  + Col
+                </button>
+                <button type="button" className="mini-btn danger-btn" onClick={store.clearSelectedMesh}>
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
+            </div>
+          )}
+
+        </div>
+          )
+        };
+      case "pathfinder":
+        return {
+          badge: "10 Ops",
+          body: <PathfinderPanel store={store} />
+        };
+      case "colors":
+        return {
+          badge: colorTargetLabel,
+          body: (
+            <div className="panel-body">
+              <ColorPicker
+                color={store.activePickedColor}
+                targetLabel={colorTargetLabel}
+                eyedropperActive={store.activeTool === "eyedropper"}
+                onChange={(hex) => store.applySwatchColor(hex)}
+                onToggleEyedropper={() =>
+                  store.setActiveTool(store.activeTool === "eyedropper" ? "select" : "eyedropper")
+                }
+                onSaveSwatch={(hex) => store.addCustomSwatch(hex)}
+              />
+            </div>
+          )
+        };
+      case "align":
+        return {
+          body: <AlignPanel store={store} />
+        };
+      case "gradient":
+        return {
+          body: <GradientPanel store={store} />
+        };
+
+      case "swatches": {
+        const activeLib = store.activeSwatchLibrary;
+        const allSwatches = activeLib?.swatches ?? [];
+        const query = swatchSearch.trim().toLowerCase();
+        const visibleSwatches = query
+          ? allSwatches.filter(
+              (sw) =>
+                sw.name.toLowerCase().includes(query) ||
+                sw.hex.toLowerCase().includes(query) ||
+                (sw.code && sw.code.toLowerCase().includes(query))
+            )
+          : allSwatches;
+        const isDefaultLib = activeLib?.id === DEFAULT_LIBRARY_ID;
+        const canDeleteLib = Boolean(activeLib && !activeLib.builtIn);
+
+        const handleExportLibrary = () => {
+          if (!activeLib) return;
+          const json = serializeSwatchLibraryToJson(activeLib);
+          const blob = new Blob([json], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${activeLib.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "swatches"}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          store.setStatusMessage(`Exported "${activeLib.name}" (${activeLib.swatches.length} swatches)`);
+        };
+
+        const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (!file) return;
+          const text = await file.text();
+          store.importSwatchLibrary(file.name, text);
+          setSwatchSearch("");
+          setSelectedSwatchId(null);
+        };
+
+        const handleCreateLibrary = () => {
+          const trimmed = newLibName.trim();
+          if (!trimmed) return;
+          store.createSwatchLibrary(trimmed);
+          setNewLibName("");
+          setNewLibOpen(false);
+          setSwatchSearch("");
+          setSelectedSwatchId(null);
+        };
+
+        return {
+          badge: allSwatches.length,
+          body: (
+            <div className="panel-body">
+              <div className="swatch-lib-bar">
+                <select
+                  className="swatch-lib-select"
+                  data-testid="swatch-library-select"
+                  aria-label="Swatch library"
+                  value={store.activeSwatchLibraryId}
+                  onChange={(e) => {
+                    store.setActiveSwatchLibraryId(e.target.value);
+                    setSwatchSearch("");
+                    setSelectedSwatchId(null);
+                  }}
+                >
+                  {store.swatchLibraries.map((lib) => (
+                    <option key={lib.id} value={lib.id}>
+                      {lib.name} ({lib.swatches.length})
+                    </option>
+                  ))}
+                </select>
+                <div className="swatch-lib-actions">
+                  <button
+                    type="button"
+                    className={`mini-btn ${newLibOpen ? "active" : ""}`}
+                    data-testid="new-swatch-library-btn"
+                    title="Create a new empty swatch library"
+                    onClick={() => setNewLibOpen((v) => !v)}
+                  >
+                    + New
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    data-testid="import-swatch-library-btn"
+                    title="Import a swatch library (.json, .csv, or .gpl)"
+                    onClick={() => swatchImportRef.current?.click()}
+                  >
+                    Import
+                  </button>
+                  <input
+                    ref={swatchImportRef}
+                    type="file"
+                    accept=".json,.csv,.gpl"
+                    data-testid="import-swatch-library-input"
+                    style={{ display: "none" }}
+                    onChange={handleImportFile}
+                  />
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    data-testid="export-swatch-library-btn"
+                    title="Export active swatch library as JSON"
+                    onClick={handleExportLibrary}
+                  >
+                    Export
+                  </button>
+                  {isDefaultLib ? (
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      data-testid="reset-default-swatches-btn"
+                      title="Restore the 16 default starter swatches"
+                      onClick={() => {
+                        store.resetDefaultSwatchLibrary();
+                        setSelectedSwatchId(null);
+                      }}
+                    >
+                      Reset
+                    </button>
+                  ) : canDeleteLib && activeLib ? (
+                    <button
+                      type="button"
+                      className="mini-btn danger"
+                      data-testid="delete-swatch-library-btn"
+                      title={`Delete library "${activeLib.name}"`}
+                      onClick={() => {
+                        store.deleteSwatchLibrary(activeLib.id);
+                        setSelectedSwatchId(null);
+                      }}
+                    >
+                      Del Lib
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {newLibOpen && (
+                <div
+                  className="swatch-new-lib-row"
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Escape") setNewLibOpen(false);
+                    else if (e.key === "Enter") handleCreateLibrary();
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="swatch-search-input"
+                    placeholder="New library name..."
+                    value={newLibName}
+                    autoFocus
+                    onChange={(e) => setNewLibName(e.target.value)}
+                  />
+                  <button type="button" className="mini-btn primary" onClick={handleCreateLibrary}>
+                    Create
+                  </button>
+                </div>
+              )}
+
+              <input
+                type="text"
+                className="swatch-search-input"
+                data-testid="swatch-search-input"
+                placeholder="Filter by name, code, or hex..."
+                value={swatchSearch}
+                onChange={(e) => setSwatchSearch(e.target.value)}
+                onKeyDown={(e) => e.stopPropagation()}
+              />
+
+              <div
+                className="swatch-grid"
+                data-testid="unified-swatch-grid"
+                onKeyDown={(e) => {
+                  if ((e.key === "Delete" || e.key === "Backspace") && selectedSwatchId) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    store.removeCustomSwatch(selectedSwatchId);
+                    setSelectedSwatchId(null);
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  className="swatch-item none-swatch"
+                  title="No Color (/)"
+                  onClick={() => store.applySwatchColor(null)}
+                />
+                {visibleSwatches.map((sw) => {
+                  const isSelected = selectedSwatchId === sw.id;
+                  const codePrefix = sw.code ? `[${sw.code}] ` : "";
+                  const tip = sw.gradient
+                    ? `${codePrefix}${sw.name} (${sw.gradient.type} gradient) — right-click or Del to delete`
+                    : `${codePrefix}${sw.name} (${sw.hex}) — right-click or Del to delete`;
+                  return (
+                    <div
+                      key={sw.id}
+                      className={`custom-swatch-wrap ${isSelected ? "selected-swatch" : ""}`}
+                      data-testid="swatch-tile-item"
+                      data-swatch-id={sw.id}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        store.removeCustomSwatch(sw.id);
+                        if (selectedSwatchId === sw.id) setSelectedSwatchId(null);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="swatch-item"
+                        style={
+                          sw.gradient
+                            ? { background: gradientToCss(sw.gradient) }
+                            : { backgroundColor: sw.hex }
+                        }
+                        title={tip}
+                        onClick={() => {
+                          setSelectedSwatchId(sw.id);
+                          if (sw.gradient) store.applyFillGradient(sw.gradient);
+                          else store.applySwatchColor(sw.hex);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="custom-swatch-del"
+                        title={`Delete ${sw.name}`}
+                        aria-label={`Delete ${sw.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          store.removeCustomSwatch(sw.id);
+                          if (selectedSwatchId === sw.id) setSelectedSwatchId(null);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  className={`swatch-item swatch-add-tile ${swatchCreatorOpen ? "active" : ""}`}
+                  data-testid="add-custom-swatch-tile"
+                  title="Add swatch to active library"
+                  aria-label="Add swatch to active library"
+                  onClick={() => {
+                    if (swatchCreatorOpen) setSwatchCreatorOpen(false);
+                    else openSwatchCreator();
+                  }}
+                >
+                  +
+                </button>
+              </div>
+
+              {swatchCreatorOpen && (
+                <div
+                  className="custom-swatch-creator"
+                  data-testid="custom-swatch-creator"
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Escape") setSwatchCreatorOpen(false);
+                    else if (e.key === "Enter") handleAddCustomSwatch();
+                  }}
+                >
+                  <div className="custom-swatch-creator-title">New Custom Swatch</div>
+                  {activeGradient && (
+                    <div className="custom-swatch-kind-row">
+                      <button
+                        type="button"
+                        className={`mini-btn ${swatchDraftKind === "solid" ? "active" : ""}`}
+                        onClick={() => setSwatchDraftKind("solid")}
+                      >
+                        Solid Color
+                      </button>
+                      <button
+                        type="button"
+                        className={`mini-btn ${swatchDraftKind === "gradient" ? "active" : ""}`}
+                        onClick={() => setSwatchDraftKind("gradient")}
+                      >
+                        Active Gradient
+                      </button>
+                    </div>
+                  )}
+                  {swatchDraftKind === "gradient" && activeGradient ? (
+                    <div
+                      className="custom-swatch-grad-preview"
+                      style={{ background: gradientToCss(activeGradient) }}
+                      title={`${activeGradient.type} gradient (${activeGradient.stops.length} stops)`}
+                    />
+                  ) : (
+                    <div className="custom-swatch-color-row">
+                      <input
+                        type="color"
+                        className="custom-swatch-color-input"
+                        aria-label="Pick swatch color"
+                        value={/^#[0-9a-fA-F]{6}$/.test(swatchDraftHex) ? swatchDraftHex : "#2ef2d6"}
+                        onChange={(e) => setSwatchDraftHex(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        className="custom-swatch-hex-input"
+                        aria-label="Swatch hex color"
+                        value={swatchDraftHex}
+                        spellCheck={false}
+                        onChange={(e) => setSwatchDraftHex(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    className="custom-swatch-name-input"
+                    aria-label="Swatch name"
+                    placeholder={
+                      swatchDraftKind === "gradient"
+                        ? "Name (default: Custom Gradient)"
+                        : `Name (default: ${swatchDraftHex.toUpperCase()})`
+                    }
+                    value={swatchDraftName}
+                    onChange={(e) => setSwatchDraftName(e.target.value)}
+                  />
+                  <div className="custom-swatch-creator-actions">
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => setSwatchCreatorOpen(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn accent-btn"
+                      data-testid="confirm-add-custom-swatch"
+                      onClick={handleAddCustomSwatch}
+                    >
+                      Add Swatch
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        };
+      }
+      case "typography":
+        return {
+          badge: store.selectedTextPath ? "Text" : "Defaults",
+          body: (
+            <div className="panel-body">
+            {store.selectedTextPath && (
+              <label className="num-field">
+                <span>Text Content</span>
+                <textarea
+                  className="text-content-input"
+                  rows={2}
+                  value={t.content}
+                  onChange={(e) => store.updateSelectedText({ content: e.target.value })}
+                />
+              </label>
+            )}
+
+            {fontOptions.length > 8 && (
+              <label className="num-field">
+                <span>Filter Fonts ({fontOptions.length})</span>
+                <input
+                  type="text"
+                  className="font-filter-input"
+                  placeholder="Search fonts…"
+                  value={fontFilter}
+                  onChange={(e) => setFontFilter(e.target.value)}
+                />
+              </label>
+            )}
+
+            <div className="font-row">
+              <label className="num-field" style={{ flex: 1 }}>
+                <span>
+                  Font Family{linkedFolderLabel ? ` (${linkedFolderLabel})` : ""}
+                </span>
+                <select
+                  value={t.fontFamily}
+                  onChange={(e) => void handleSelectFontFamily(e.target.value)}
+                >
+                  {fontOptions
+                    .filter((f) => {
+                      const q = fontFilter.trim().toLowerCase();
+                      return !q || f.label.toLowerCase().includes(q) || f.id === t.fontFamily;
+                    })
+                    .map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}{f.lazy ? " •" : ""}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <input
+                ref={fontFileRef}
+                type="file"
+                accept=".ttf,.otf"
+                style={{ display: "none" }}
+                onChange={handleLoadLocalFont}
+              />
+              <button
+                type="button"
+                className="mini-btn font-upload-btn"
+                title="Load a single local .TTF or .OTF font file offline"
+                onClick={() => fontFileRef.current?.click()}
+              >
+                + TTF
+              </button>
+              <button
+                type="button"
+                className="mini-btn font-folder-btn"
+                title="Link a local Fonts folder (.ttf/.otf scanned lazily on demand)"
+                onClick={() => void handleLinkFontsFolder()}
+              >
+                Link Folder
+              </button>
+            </div>
+
+            <div className="prop-grid-2">
+              <label className="num-field">
+                <span>Size (pt)</span>
+                <input
+                  type="number"
+                  min={8}
+                  max={400}
+                  step={2}
+                  value={t.fontSize}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val) && val >= 4) {
+                      store.updateSelectedText({ fontSize: Math.min(400, val) });
+                    }
+                  }}
+                />
+              </label>
+              <label className="num-field">
+                <span>Weight</span>
+                <select
+                  value={t.fontWeight}
+                  onChange={(e) =>
+                    store.updateSelectedText({ fontWeight: Number(e.target.value) as TextFontWeight })
+                  }
+                >
+                  <option value={400}>400 Regular</option>
+                  <option value={600}>600 SemiBold</option>
+                  <option value={700}>700 Bold</option>
+                  <option value={900}>900 Black</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="prop-grid-2">
+              <label className="num-field">
+                <span>Style</span>
+                <select
+                  value={t.fontStyle}
+                  onChange={(e) =>
+                    store.updateSelectedText({ fontStyle: e.target.value as TextFontStyle })
+                  }
+                >
+                  <option value="normal">Normal</option>
+                  <option value="italic">Italic</option>
+                </select>
+              </label>
+              <div className="num-field">
+                <span>Size Slider</span>
+                <input
+                  type="range"
+                  className="insp-slider"
+                  min={8}
+                  max={240}
+                  step={1}
+                  value={Math.min(240, t.fontSize)}
+                  onChange={(e) => store.updateSelectedText({ fontSize: Number(e.target.value) })}
+                />
+              </div>
+            </div>
+
+            <label className="slider-row">
+              <div className="slider-label-row">
+                <span>Tracking</span>
+                <span className="mono-val">{t.tracking}</span>
+              </div>
+              <input
+                type="range"
+                className="insp-slider"
+                min={-200}
+                max={500}
+                step={5}
+                value={t.tracking}
+                onChange={(e) => store.updateSelectedText({ tracking: Number(e.target.value) })}
+              />
+            </label>
+
+            <label className="slider-row">
+              <div className="slider-label-row">
+                <span>Kerning</span>
+                <span className="mono-val">{t.kerning}</span>
+              </div>
+              <input
+                type="range"
+                className="insp-slider"
+                min={-200}
+                max={200}
+                step={5}
+                value={t.kerning}
+                onChange={(e) => store.updateSelectedText({ kerning: Number(e.target.value) })}
+              />
+            </label>
+
+            {store.selectedTextPath?.text?.textOnPath && (
+              <div className="type-on-path-controls" aria-label="Type on Path controls">
+                <div className="subpanel-title">Type on Path</div>
+                <label className="slider-row">
+                  <div className="slider-label-row">
+                    <span>Start Offset</span>
+                    <span className="mono-val">
+                      {Math.round(store.selectedTextPath.text.textOnPath.pathOffset)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    className="insp-slider"
+                    aria-label="Type on Path start offset"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={store.selectedTextPath.text.textOnPath.pathOffset}
+                    onChange={(e) => {
+                      const prevTop = store.selectedTextPath?.text?.textOnPath;
+                      if (!prevTop) return;
+                      store.updateSelectedText({
+                        textOnPath: {
+                          ...prevTop,
+                          pathOffset: Number(e.target.value)
+                        }
+                      });
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className={`full-btn ${store.selectedTextPath.text.textOnPath.flipPath ? "active-toggle-btn" : ""}`}
+                  aria-pressed={store.selectedTextPath.text.textOnPath.flipPath}
+                  onClick={() => {
+                    const prevTop = store.selectedTextPath?.text?.textOnPath;
+                    if (!prevTop) return;
+                    store.updateSelectedText({
+                      textOnPath: {
+                        ...prevTop,
+                        flipPath: !prevTop.flipPath
+                      }
+                    });
+                  }}
+                >
+                  Flip Orientation: {store.selectedTextPath.text.textOnPath.flipPath ? "Inside" : "Outside"}
+                </button>
+              </div>
+            )}
+
+            {store.selectedTextPath && (
+              <button
+                type="button"
+                className="full-btn accent-btn"
+                onClick={store.convertSelectedTextToOutlines}
+                title="Convert text to editable cubic Bézier vector outlines for print (Ctrl+Shift+O)"
+              >
+                Convert to Outlines (Ctrl+Shift+O)
+              </button>
+            )}
+          </div>
+          )
+        };
+      case "layers":
+        return {
+          badge: store.doc.paths.length,
+          className: "layers-panel-host",
+          body: <LayersPanel store={store} />
+        };
+    }
+  };
+
+  const dockedGroups = panelLayout.groups.filter((g) => g.docked);
+  const floatingGroups = panelLayout.groups.filter((g) => !g.docked);
+
+  const renderGroup = (group: PanelGroup) => {
+    const { badge, className, body } = renderPanelContent(group.activeTab);
+    return (
+      <DockablePanel
+        key={group.id}
+        group={group}
+        badge={badge}
+        className={className}
+        onClosePanel={panelLayout.closePanel}
+        onCloseGroup={panelLayout.closeGroup}
+        onSelectTab={panelLayout.setActiveTab}
+        onToggleCollapse={panelLayout.toggleCollapsed}
+        onToggleDock={panelLayout.toggleDocked}
+        onMoveGroup={panelLayout.moveGroup}
+        onResizeGroup={panelLayout.resizeGroup}
+        onMergeIntoGroup={panelLayout.mergeIntoGroup}
+        onTearOutTab={panelLayout.tearOutTab}
+        onReorderDockedGroup={panelLayout.reorderDockedGroup}
+        onInsertTornTabIntoDock={panelLayout.insertTornTabIntoDock}
+        onFocusGroup={panelLayout.bringGroupToFront}
+      >
+        {body}
+      </DockablePanel>
+    );
+  };
+
+  return (
+    <>
+      {dockedGroups.length > 0 && (
+        <aside className="inspector" aria-label="Inspector">
+          {dockedGroups.map(renderGroup)}
+        </aside>
+      )}
+      {floatingGroups.map(renderGroup)}
+    </>
+  );
+};
+
+export const Inspector = React.memo(InspectorImpl, propsEqualIgnoringViewport);

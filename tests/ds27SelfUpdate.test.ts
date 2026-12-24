@@ -1,0 +1,261 @@
+import { describe, expect, it } from "vitest";
+import {
+  canSelfUpdate,
+  checkForUpdates,
+  DEFAULT_UPDATE_REPO,
+  isCustomUpdateRepo,
+  loadSavedUpdateRepo,
+  resetSavedUpdateRepo,
+  saveUpdateRepo,
+  UPDATE_REPO_STORAGE_KEY,
+  evaluateRelease,
+  fetchExpectedSha256,
+  formatDownloadProgress,
+  needsUnsavedConfirmation,
+  parseGitHubRelease,
+  parseSha256ForFile,
+  startupUpdateNotice,
+  type UpdateCheckResult
+} from "../src/core/updates";
+
+const HASH_A = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const HASH_B = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+function release(assets: { name: string; browser_download_url: string }[], tag = "v0.2.0") {
+  return parseGitHubRelease({ tag_name: tag, html_url: "https://github.com/kory/lumina/releases/tag/" + tag, assets })!;
+}
+
+describe("DS-27 release checksum + exe asset detection", () => {
+  it("detects LUMINA.exe and a LUMINA.exe.sha256 checksum asset", () => {
+    const rel = release([
+      { name: "LUMINA-Windows-Portable.zip", browser_download_url: "https://example.com/zip" },
+      { name: "LUMINA.exe", browser_download_url: "https://example.com/exe" },
+      { name: "LUMINA.exe.sha256", browser_download_url: "https://example.com/exe.sha256" }
+    ]);
+    expect(rel.isExeAsset).toBe(true);
+    expect(rel.downloadUrl).toBe("https://example.com/exe");
+    expect(rel.checksumUrl).toBe("https://example.com/exe.sha256");
+    expect(rel.checksumName).toBe("LUMINA.exe.sha256");
+  });
+
+  it("detects SHA256SUMS.txt and checksums.txt, preferring LUMINA.exe.sha256", () => {
+    const sums = release([
+      { name: "LUMINA.exe", browser_download_url: "https://example.com/exe" },
+      { name: "SHA256SUMS.txt", browser_download_url: "https://example.com/sums" }
+    ]);
+    expect(sums.checksumUrl).toBe("https://example.com/sums");
+    const checks = release([
+      { name: "LUMINA.exe", browser_download_url: "https://example.com/exe" },
+      { name: "checksums.txt", browser_download_url: "https://example.com/checks" }
+    ]);
+    expect(checks.checksumName).toBe("checksums.txt");
+    const both = release([
+      { name: "SHA256SUMS.txt", browser_download_url: "https://example.com/sums" },
+      { name: "lumina.exe.sha256", browser_download_url: "https://example.com/exe.sha256" },
+      { name: "LUMINA.exe", browser_download_url: "https://example.com/exe" }
+    ]);
+    expect(both.checksumUrl).toBe("https://example.com/exe.sha256");
+  });
+
+  it("reports no checksum and non-exe assets correctly", () => {
+    const rel = release([{ name: "LUMINA.exe", browser_download_url: "https://example.com/exe" }]);
+    expect(rel.checksumUrl).toBeNull();
+    expect(rel.checksumName).toBeNull();
+    const zipOnly = release([{ name: "LUMINA-Windows-Portable.zip", browser_download_url: "https://example.com/zip" }]);
+    expect(zipOnly.isExeAsset).toBe(false);
+    const none = release([]);
+    expect(none.isExeAsset).toBe(false);
+    expect(none.downloadUrl).toBeNull();
+  });
+});
+
+describe("DS-27 parseSha256ForFile", () => {
+  it("parses sha256sum text format (two spaces)", () => {
+    expect(parseSha256ForFile(HASH_B + "  other.zip\n" + HASH_A + "  LUMINA.exe\n", "LUMINA.exe")).toBe(HASH_A);
+  });
+
+  it("parses binary-mode '*' format and paths, case-insensitively", () => {
+    expect(parseSha256ForFile(HASH_A.toUpperCase() + " *LUMINA.exe", "lumina.exe")).toBe(HASH_A);
+    expect(parseSha256ForFile(HASH_A + "  ./release/LUMINA.exe\r\n", "LUMINA.exe")).toBe(HASH_A);
+  });
+
+  it("parses a single-hash .sha256 file", () => {
+    expect(parseSha256ForFile(HASH_A + "\n", "LUMINA.exe")).toBe(HASH_A);
+    expect(parseSha256ForFile("\uFEFF" + HASH_A.toUpperCase(), "LUMINA.exe")).toBe(HASH_A);
+  });
+
+  it("parses BSD-style checksum lines", () => {
+    expect(parseSha256ForFile("SHA256 (LUMINA.exe) = " + HASH_A, "LUMINA.exe")).toBe(HASH_A);
+  });
+
+  it("returns null when the file is not listed or the text is invalid", () => {
+    expect(parseSha256ForFile(HASH_B + "  other.zip\n", "LUMINA.exe")).toBeNull();
+    expect(parseSha256ForFile("not a checksum", "LUMINA.exe")).toBeNull();
+    expect(parseSha256ForFile("", "LUMINA.exe")).toBeNull();
+    expect(parseSha256ForFile(HASH_A.slice(0, 63), "LUMINA.exe")).toBeNull();
+  });
+});
+
+describe("DS-27 fetchExpectedSha256", () => {
+  it("does not fetch when the release has no checksum asset", async () => {
+    let calls = 0;
+    const f = (async () => {
+      calls++;
+      return new Response("", { status: 200 });
+    }) as unknown as typeof fetch;
+    expect(await fetchExpectedSha256(null, "LUMINA.exe", f)).toEqual({ ok: true, sha256: null });
+    expect(calls).toBe(0);
+  });
+
+  it("downloads and parses the checksum", async () => {
+    const f = (async () => new Response(HASH_A + "  LUMINA.exe\n", { status: 200 })) as unknown as typeof fetch;
+    expect(await fetchExpectedSha256("https://example.com/sums", "LUMINA.exe", f)).toEqual({ ok: true, sha256: HASH_A });
+  });
+
+  it("reports HTTP errors, missing entries and network failures", async () => {
+    const notFound = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
+    expect((await fetchExpectedSha256("https://example.com/sums", "LUMINA.exe", notFound)).ok).toBe(false);
+    const missing = (async () => new Response(HASH_B + "  other.zip\n", { status: 200 })) as unknown as typeof fetch;
+    const res = await fetchExpectedSha256("https://example.com/sums", "LUMINA.exe", missing);
+    expect(res.ok).toBe(false);
+    const offline = (async () => {
+      throw new TypeError("network");
+    }) as unknown as typeof fetch;
+    expect((await fetchExpectedSha256("https://example.com/sums", "LUMINA.exe", offline)).ok).toBe(false);
+  });
+});
+
+describe("DS-27 self-update modal / guard logic", () => {
+  const exeRelease = release([
+    { name: "LUMINA.exe", browser_download_url: "https://example.com/exe" },
+    { name: "LUMINA.exe.sha256", browser_download_url: "https://example.com/sha" }
+  ]);
+  const available: UpdateCheckResult = evaluateRelease("0.1.0", exeRelease);
+
+  it("offers Update & Restart only in Tauri when a newer LUMINA.exe asset exists", () => {
+    expect(available.status).toBe("update-available");
+    expect(canSelfUpdate(available, true)).toBe(true);
+    expect(canSelfUpdate(available, false)).toBe(false);
+    expect(canSelfUpdate(evaluateRelease("0.2.0", exeRelease), true)).toBe(false);
+    expect(canSelfUpdate(null, true)).toBe(false);
+    const zipRelease = release([{ name: "LUMINA-Windows-Portable.zip", browser_download_url: "https://example.com/zip" }]);
+    expect(canSelfUpdate(evaluateRelease("0.1.0", zipRelease), true)).toBe(false);
+    expect(canSelfUpdate({ status: "error", message: "x" }, true)).toBe(false);
+  });
+
+  it("asks about unsaved changes only when the canvas is dirty", () => {
+    expect(needsUnsavedConfirmation(true)).toBe(true);
+    expect(needsUnsavedConfirmation(false)).toBe(false);
+    expect(needsUnsavedConfirmation(undefined)).toBe(false);
+  });
+
+  it("formats download progress", () => {
+    expect(formatDownloadProgress("0.2.0", 42.4)).toBe("Downloading v0.2.0\u2026 42%");
+    expect(formatDownloadProgress("0.2.0", null)).toBe("Downloading v0.2.0\u2026");
+    expect(formatDownloadProgress("0.2.0", 140)).toBe("Downloading v0.2.0\u2026 100%");
+  });
+
+  it("builds startup notices for update and rollback", () => {
+    expect(startupUpdateNotice({ status: "updated", fromVersion: "0.1.0", toVersion: "0.2.0" })).toEqual({
+      kind: "success",
+      text: "Updated to v0.2.0"
+    });
+    expect(
+      startupUpdateNotice({ status: "rolled-back", fromVersion: "0.1.0", toVersion: "0.2.0", reason: "exited" })
+    ).toEqual({
+      kind: "warning",
+      text: "Update to v0.2.0 failed to start \u2014 rolled back to v0.1.0."
+    });
+    expect(startupUpdateNotice({ status: "none" })).toBeNull();
+    expect(startupUpdateNotice(null)).toBeNull();
+  });
+});
+
+describe("Preconfigured default update source (LuminaDesignStudio-AutoUpdate/AutoUpdate)", () => {
+  function mockLocalStorage(): { store: Map<string, string>; cleanup: () => void } {
+    const store = new Map<string, string>();
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const fakeStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      }
+    };
+    (globalThis as Record<string, unknown>).window = { localStorage: fakeStorage };
+    return {
+      store,
+      cleanup: () => {
+        if (prevWindow === undefined) {
+          delete (globalThis as Record<string, unknown>).window;
+        } else {
+          (globalThis as Record<string, unknown>).window = prevWindow;
+        }
+      }
+    };
+  }
+
+  it("fresh launch returns LuminaDesignStudio-AutoUpdate/AutoUpdate without touching network", () => {
+    const { cleanup } = mockLocalStorage();
+    try {
+      expect(DEFAULT_UPDATE_REPO).toBe("LuminaDesignStudio-AutoUpdate/AutoUpdate");
+      expect(loadSavedUpdateRepo()).toBe("LuminaDesignStudio-AutoUpdate/AutoUpdate");
+      expect(isCustomUpdateRepo(loadSavedUpdateRepo())).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("persists custom overrides and resets cleanly to default", () => {
+    const { store, cleanup } = mockLocalStorage();
+    try {
+      saveUpdateRepo("other-org/custom-lumina");
+      expect(store.get(UPDATE_REPO_STORAGE_KEY)).toBe("other-org/custom-lumina");
+      expect(loadSavedUpdateRepo()).toBe("other-org/custom-lumina");
+      expect(isCustomUpdateRepo("other-org/custom-lumina")).toBe(true);
+
+      // Saving the default repo (case-insensitive) or blank clears the custom override key
+      saveUpdateRepo("luminadesignstudio-autoupdate/autoupdate");
+      expect(store.has(UPDATE_REPO_STORAGE_KEY)).toBe(false);
+      expect(loadSavedUpdateRepo()).toBe(DEFAULT_UPDATE_REPO);
+
+      saveUpdateRepo("custom/repo");
+      expect(loadSavedUpdateRepo()).toBe("custom/repo");
+      expect(resetSavedUpdateRepo()).toBe(DEFAULT_UPDATE_REPO);
+      expect(store.has(UPDATE_REPO_STORAGE_KEY)).toBe(false);
+      expect(loadSavedUpdateRepo()).toBe(DEFAULT_UPDATE_REPO);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("queries LuminaDesignStudio-AutoUpdate/AutoUpdate/releases/latest with zero typing and stays offline until called", async () => {
+    const { cleanup } = mockLocalStorage();
+    try {
+      const requestedUrls: string[] = [];
+      const fakeFetch = (async (url: string | URL) => {
+        requestedUrls.push(String(url));
+        return new Response(
+          JSON.stringify({
+            tag_name: "v0.2.0",
+            html_url: "https://github.com/LuminaDesignStudio-AutoUpdate/AutoUpdate/releases/tag/v0.2.0",
+            assets: [{ name: "LUMINA.exe", browser_download_url: "https://example.com/LUMINA.exe" }]
+          }),
+          { status: 200 }
+        );
+      }) as unknown as typeof fetch;
+
+      const repo = loadSavedUpdateRepo();
+      expect(requestedUrls).toEqual([]);
+      const res = await checkForUpdates("0.1.0", repo, fakeFetch);
+      expect(requestedUrls).toEqual([
+        "https://api.github.com/repos/LuminaDesignStudio-AutoUpdate/AutoUpdate/releases/latest"
+      ]);
+      expect(res.status).toBe("update-available");
+    } finally {
+      cleanup();
+    }
+  });
+});

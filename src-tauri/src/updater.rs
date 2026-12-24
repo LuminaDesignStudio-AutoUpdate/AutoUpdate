@@ -1,0 +1,898 @@
+//! Portable self-updater for the Windows desktop build.
+//!
+//! Flow (only ever triggered by the user clicking "Update & Restart"):
+//! 1. download_and_stage_update streams the new LUMINA.exe into
+//!    <exe_dir>/LUMINA-Data/.update-staging/LUMINA.new.exe.part, verifies it
+//!    (non-zero size, PE "MZ" header, optional SHA-256) and renames it to LUMINA.new.exe.
+//! 2. apply_staged_update_and_restart writes pending.json + apply-update.ps1, starts the
+//!    hidden post-exit PowerShell script and exits so Windows releases the lock on LUMINA.exe.
+//! 3. The script swaps the exe, relaunches it and rolls back to LUMINA.old.exe if the new
+//!    version does not report a healthy startup (by removing pending.json) within 10 s.
+//! 4. complete_startup_update_check (called once when the UI mounts) clears pending.json /
+//!    rollback.json and tells the UI whether an update or a rollback happened.
+//!
+//! Nothing here touches the network on its own, and no user settings in LUMINA-Data are
+//! modified: the updater only uses its own .update-staging subfolder.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+#[cfg(any(test, target_os = "windows"))]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const STAGING_DIR_NAME: &str = ".update-staging";
+pub const DATA_DIR_NAME: &str = "LUMINA-Data";
+pub const NEW_EXE_NAME: &str = "LUMINA.new.exe";
+pub const PART_EXE_NAME: &str = "LUMINA.new.exe.part";
+pub const OLD_EXE_NAME: &str = "LUMINA.old.exe";
+pub const PENDING_FILE: &str = "pending.json";
+pub const ROLLBACK_FILE: &str = "rollback.json";
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub const SCRIPT_FILE: &str = "apply-update.ps1";
+pub const PROGRESS_EVENT: &str = "update-download-progress";
+
+/// Shared cancellation flag for an in-flight staged download.
+#[derive(Default)]
+pub struct UpdateCancelFlag(pub Arc<AtomicBool>);
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------
+
+/// A Windows executable starts with the DOS header magic "MZ" and is at least 64 bytes.
+pub fn is_valid_windows_pe(bytes: &[u8]) -> bool {
+    bytes.len() >= 64 && &bytes[0..2] == b"MZ"
+}
+
+pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Normalize an expected SHA-256: accepts bare hex or "sha256:<hex>", any case.
+pub fn normalize_sha256(expected: &str) -> Option<String> {
+    let s = expected.trim();
+    let s = s
+        .strip_prefix("sha256:")
+        .or_else(|| s.strip_prefix("SHA256:"))
+        .unwrap_or(s)
+        .trim()
+        .to_ascii_lowercase();
+    if s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+pub fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let expected = normalize_sha256(expected_hex)
+        .ok_or_else(|| "The expected SHA-256 checksum is not a valid 64-character hex value.".to_string())?;
+    let actual = sha256_file_hex(path)?;
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "Checksum mismatch: the downloaded file's SHA-256 ({actual}) does not match the published checksum ({expected})."
+        ))
+    }
+}
+
+pub fn resolve_staging_dir(exe_dir: &Path) -> PathBuf {
+    exe_dir.join(DATA_DIR_NAME).join(STAGING_DIR_NAME)
+}
+
+/// Create and delete a tiny probe file to catch read-only folders / USB write-protect switches.
+pub fn check_dir_writable(dir: &Path) -> Result<(), String> {
+    let probe = dir.join(".lumina-update-write-test");
+    fs::write(&probe, b"ok").map_err(|e| {
+        format!(
+            "The folder containing LUMINA.exe ({}) is not writable: {e}. Move LUMINA to a writable folder or USB drive (check the write-protect switch) and try again.",
+            dir.display()
+        )
+    })?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
+}
+
+/// Only https:// downloads are accepted; plain http is allowed solely for loopback test servers.
+pub fn is_allowed_download_url(url: &str) -> bool {
+    let u = url.trim();
+    if u.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = u.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("https://") {
+        return !rest.is_empty() && !rest.starts_with('/');
+    }
+    for prefix in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            return rest.is_empty() || rest.starts_with('/') || rest.starts_with(':');
+        }
+    }
+    false
+}
+
+/// Keep version strings safe for file names and script literals.
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub fn sanitize_version(v: &str) -> String {
+    let cleaned: String = v
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '+')
+        .take(40)
+        .collect();
+    if cleaned.is_empty() {
+        "unknown".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// PowerShell single-quoted literal: ' is escaped by doubling it.
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn path_str(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub struct ScriptPaths<'a> {
+    pub exe_path: &'a Path,
+    pub old_exe_path: &'a Path,
+    pub new_exe_path: &'a Path,
+    pub staging_dir: &'a Path,
+    pub failed_exe_path: &'a Path,
+}
+
+/// Generate the self-cleaning post-exit updater script.
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub fn generate_apply_update_ps1(
+    old_pid: u32,
+    paths: &ScriptPaths<'_>,
+    from_version: &str,
+    to_version: &str,
+) -> String {
+    let pending = paths.staging_dir.join(PENDING_FILE);
+    let rollback = paths.staging_dir.join(ROLLBACK_FILE);
+    let script = paths.staging_dir.join(SCRIPT_FILE);
+    let from = sanitize_version(from_version);
+    let to = sanitize_version(to_version);
+    format!(
+        r#"# LUMINA portable self-update script (temporary; deletes itself when done).
+$ErrorActionPreference = 'Stop'
+$OldPid      = {old_pid}
+$ExePath     = {exe}
+$OldExePath  = {old}
+$NewExePath  = {new}
+$StagingDir  = {staging}
+$PendingPath = {pending}
+$RollbackPath = {rollback}
+$FailedPath  = {failed}
+$ScriptPath  = {script}
+$FromVersion = {from}
+$ToVersion   = {to}
+
+function Remove-IfExists([string]$p) {{
+  if (Test-Path -LiteralPath $p) {{ Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }}
+}}
+
+function Write-JsonFile([string]$p, [string]$json) {{
+  [System.IO.File]::WriteAllText($p, $json, (New-Object System.Text.UTF8Encoding($false)))
+}}
+
+function Test-PidAlive([int]$processId) {{
+  $p = Get-Process -Id $processId -ErrorAction SilentlyContinue
+  return ($null -ne $p)
+}}
+
+# 1. Wait up to 15 s for the old LUMINA to exit so Windows releases the lock on LUMINA.exe.
+$deadline = (Get-Date).AddSeconds(15)
+while ((Test-PidAlive $OldPid) -and ((Get-Date) -lt $deadline)) {{ Start-Sleep -Milliseconds 200 }}
+if (Test-PidAlive $OldPid) {{
+  # LUMINA is still running: do not touch LUMINA.exe.
+  Remove-IfExists $PendingPath
+  Remove-IfExists $NewExePath
+  Remove-IfExists $ScriptPath
+  exit 1
+}}
+
+# 2 + 3. Back up the current exe and move the staged exe into place (retry briefly for AV locks).
+$swapped = $false
+for ($attempt = 0; $attempt -lt 10 -and -not $swapped; $attempt++) {{
+  try {{
+    Remove-IfExists $OldExePath
+    Move-Item -LiteralPath $ExePath -Destination $OldExePath -Force
+    try {{
+      Move-Item -LiteralPath $NewExePath -Destination $ExePath -Force
+      $swapped = $true
+    }} catch {{
+      Move-Item -LiteralPath $OldExePath -Destination $ExePath -Force
+      throw
+    }}
+  }} catch {{
+    Start-Sleep -Milliseconds 300
+  }}
+}}
+if (-not $swapped) {{
+  if ((Test-Path -LiteralPath $OldExePath) -and -not (Test-Path -LiteralPath $ExePath)) {{
+    Move-Item -LiteralPath $OldExePath -Destination $ExePath -Force
+  }}
+  Remove-IfExists $PendingPath
+  if (Test-Path -LiteralPath $ExePath) {{ Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path -Parent $ExePath) }}
+  Remove-IfExists $ScriptPath
+  exit 1
+}}
+
+# 4. Start the new version.
+$proc = $null
+try {{
+  $proc = Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path -Parent $ExePath) -PassThru
+}} catch {{
+  $proc = $null
+}}
+
+# 5. Watch up to 10 s for the new LUMINA to remove pending.json (healthy startup).
+$healthy = $false
+$reason = 'new version did not finish starting within 10 seconds'
+$watchUntil = (Get-Date).AddSeconds(10)
+while ((Get-Date) -lt $watchUntil) {{
+  if (-not (Test-Path -LiteralPath $PendingPath)) {{ $healthy = $true; break }}
+  if ($null -eq $proc) {{ $reason = 'new version could not be started'; break }}
+  if ($proc.HasExited) {{ $reason = 'new version exited before finishing startup'; break }}
+  Start-Sleep -Milliseconds 250
+}}
+if (-not $healthy -and -not (Test-Path -LiteralPath $PendingPath)) {{ $healthy = $true }}
+
+if ($healthy) {{
+  # 6. Success: drop the backup and clean up.
+  Remove-IfExists $OldExePath
+  Remove-IfExists $ScriptPath
+  exit 0
+}}
+
+# Rollback.
+try {{
+  if (($null -ne $proc) -and (-not $proc.HasExited)) {{
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 800
+  }}
+  for ($attempt = 0; $attempt -lt 10; $attempt++) {{
+    try {{
+      if (Test-Path -LiteralPath $ExePath) {{
+        Remove-IfExists $FailedPath
+        Move-Item -LiteralPath $ExePath -Destination $FailedPath -Force
+      }}
+      break
+    }} catch {{ Start-Sleep -Milliseconds 300 }}
+  }}
+  if (Test-Path -LiteralPath $OldExePath) {{
+    Move-Item -LiteralPath $OldExePath -Destination $ExePath -Force
+  }}
+  $rb = @{{ fromVersion = $FromVersion; toVersion = $ToVersion; reason = $reason }} | ConvertTo-Json -Compress
+  Write-JsonFile $RollbackPath $rb
+  Remove-IfExists $PendingPath
+  if (Test-Path -LiteralPath $ExePath) {{ Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path -Parent $ExePath) }}
+}} catch {{ }}
+Remove-IfExists $ScriptPath
+exit 2
+"#,
+        old_pid = old_pid,
+        exe = ps_quote(&path_str(paths.exe_path)),
+        old = ps_quote(&path_str(paths.old_exe_path)),
+        new = ps_quote(&path_str(paths.new_exe_path)),
+        staging = ps_quote(&path_str(paths.staging_dir)),
+        pending = ps_quote(&path_str(&pending)),
+        rollback = ps_quote(&path_str(&rollback)),
+        failed = ps_quote(&path_str(paths.failed_exe_path)),
+        script = ps_quote(&path_str(&script)),
+        from = ps_quote(&from),
+        to = ps_quote(&to),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Staging
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedUpdate {
+    pub staged_path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadProgress {
+    downloaded: u64,
+    total: Option<u64>,
+    percent: Option<f64>,
+}
+
+fn remove_if_exists(path: &Path) {
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Verify a downloaded .part file and promote it to LUMINA.new.exe.
+pub fn finalize_staged_file(
+    part_path: &Path,
+    new_path: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<StagedUpdate, String> {
+    let result = (|| {
+        let meta = fs::metadata(part_path).map_err(|e| format!("Downloaded update is missing: {e}"))?;
+        if meta.len() == 0 {
+            return Err("The downloaded update is empty.".to_string());
+        }
+        let mut header = [0u8; 64];
+        {
+            let mut f = File::open(part_path).map_err(|e| format!("Failed to read the downloaded update: {e}"))?;
+            let mut filled = 0;
+            while filled < header.len() {
+                let n = f
+                    .read(&mut header[filled..])
+                    .map_err(|e| format!("Failed to read the downloaded update: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if !is_valid_windows_pe(&header[..filled]) {
+                return Err(
+                    "The downloaded file is not a valid Windows program (missing MZ header). LUMINA.exe was not changed."
+                        .to_string(),
+                );
+            }
+        }
+        if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+            verify_sha256_file(part_path, expected)?;
+        }
+        let sha256 = sha256_file_hex(part_path)?;
+        remove_if_exists(new_path);
+        fs::rename(part_path, new_path).map_err(|e| format!("Failed to stage the update: {e}"))?;
+        Ok(StagedUpdate {
+            staged_path: path_str(new_path),
+            bytes: meta.len(),
+            sha256,
+        })
+    })();
+    if result.is_err() {
+        remove_if_exists(part_path);
+    }
+    result
+}
+
+fn download_to_part(
+    url: &str,
+    part_path: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60))
+        .user_agent("LUMINA-Updater")
+        .build();
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("Could not download the update: {e}"))?;
+    let total = response
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok());
+    let mut reader = response.into_reader();
+    let mut file = File::create(part_path).map_err(|e| format!("Could not create {}: {e}", part_path.display()))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut downloaded: u64 = 0;
+    let mut last_emit = 0u64;
+    on_progress(0, total);
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".to_string());
+        }
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Download interrupted: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("Could not write the update to disk: {e}"))?;
+        downloaded += n as u64;
+        if downloaded - last_emit >= 128 * 1024 {
+            last_emit = downloaded;
+            on_progress(downloaded, total);
+        }
+    }
+    file.flush().map_err(|e| format!("Could not write the update to disk: {e}"))?;
+    if let Some(t) = total {
+        if downloaded != t {
+            return Err(format!("The download was incomplete ({downloaded} of {t} bytes)."));
+        }
+    }
+    on_progress(downloaded, total.or(Some(downloaded)));
+    Ok(())
+}
+
+/// Locate the running executable and its folder.
+fn current_exe_location() -> Result<(PathBuf, PathBuf), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Could not locate LUMINA.exe: {e}"))?;
+    let dir = exe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| "Could not locate the LUMINA.exe folder.".to_string())?;
+    Ok((exe, dir))
+}
+
+// ---------------------------------------------------------------------------
+// Startup state
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct PendingInfo {
+    from_version: String,
+    to_version: String,
+    staged_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct RollbackInfo {
+    from_version: String,
+    to_version: String,
+    reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum StartupUpdateStatus {
+    #[serde(rename_all = "camelCase")]
+    Updated { from_version: String, to_version: String },
+    #[serde(rename = "rolled-back", rename_all = "camelCase")]
+    RolledBack {
+        from_version: String,
+        to_version: String,
+        reason: String,
+    },
+    None,
+}
+
+fn read_json_lenient<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<T>(s.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default()
+}
+
+/// Inspect the staging folder at startup. Removing pending.json signals a healthy start.
+pub fn startup_update_check(exe_dir: &Path) -> StartupUpdateStatus {
+    let staging = resolve_staging_dir(exe_dir);
+    let pending = staging.join(PENDING_FILE);
+    let rollback = staging.join(ROLLBACK_FILE);
+    if pending.exists() {
+        let info: PendingInfo = read_json_lenient(&pending);
+        // Signal healthy startup to the updater script first.
+        let _ = fs::remove_file(&pending);
+        remove_if_exists(&exe_dir.join(OLD_EXE_NAME));
+        remove_if_exists(&staging.join(PART_EXE_NAME));
+        remove_if_exists(&staging.join(NEW_EXE_NAME));
+        return StartupUpdateStatus::Updated {
+            from_version: info.from_version,
+            to_version: info.to_version,
+        };
+    }
+    if rollback.exists() {
+        let info: RollbackInfo = read_json_lenient(&rollback);
+        let _ = fs::remove_file(&rollback);
+        return StartupUpdateStatus::RolledBack {
+            from_version: info.from_version,
+            to_version: info.to_version,
+            reason: info.reason,
+        };
+    }
+    StartupUpdateStatus::None
+}
+
+// ---------------------------------------------------------------------------
+// Tauri commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn download_and_stage_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, UpdateCancelFlag>,
+    download_url: String,
+    expected_sha256: Option<String>,
+    target_version: String,
+) -> Result<StagedUpdate, String> {
+    use tauri::Emitter;
+    if !is_allowed_download_url(&download_url) {
+        return Err("Refusing to download the update: only secure https:// downloads are allowed.".to_string());
+    }
+    if let Some(exp) = expected_sha256.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if normalize_sha256(exp).is_none() {
+            return Err("The published SHA-256 checksum is not valid. LUMINA.exe was not changed.".to_string());
+        }
+    }
+    let (_exe, exe_dir) = current_exe_location()?;
+    check_dir_writable(&exe_dir)?;
+    let staging = resolve_staging_dir(&exe_dir);
+    fs::create_dir_all(&staging).map_err(|e| format!("Could not create {}: {e}", staging.display()))?;
+    let part = staging.join(PART_EXE_NAME);
+    let new = staging.join(NEW_EXE_NAME);
+    remove_if_exists(&part);
+    remove_if_exists(&new);
+
+    let cancel = state.0.clone();
+    cancel.store(false, Ordering::SeqCst);
+    let _ = target_version; // recorded later in pending.json by apply_staged_update_and_restart
+
+    let emit_app = app.clone();
+    let part_clone = part.clone();
+    let url = download_url.trim().to_string();
+    let cancel_clone = cancel.clone();
+    let download_result = tauri::async_runtime::spawn_blocking(move || {
+        download_to_part(&url, &part_clone, &cancel_clone, |downloaded, total| {
+            let percent = total.filter(|t| *t > 0).map(|t| (downloaded as f64 * 100.0 / t as f64).min(100.0));
+            let _ = emit_app.emit(
+                PROGRESS_EVENT,
+                DownloadProgress {
+                    downloaded,
+                    total,
+                    percent,
+                },
+            );
+        })
+    })
+    .await
+    .map_err(|e| format!("Download task failed: {e}"))?;
+
+    if let Err(e) = download_result {
+        remove_if_exists(&part);
+        if e == "cancelled" || cancel.load(Ordering::SeqCst) {
+            return Err("Update download cancelled.".to_string());
+        }
+        return Err(e);
+    }
+    if cancel.load(Ordering::SeqCst) {
+        remove_if_exists(&part);
+        return Err("Update download cancelled.".to_string());
+    }
+    finalize_staged_file(&part, &new, expected_sha256.as_deref())
+}
+
+#[tauri::command]
+pub fn cancel_staged_update(state: tauri::State<'_, UpdateCancelFlag>) -> Result<(), String> {
+    state.0.store(true, Ordering::SeqCst);
+    if let Ok((_exe, exe_dir)) = current_exe_location() {
+        let staging = resolve_staging_dir(&exe_dir);
+        remove_if_exists(&staging.join(PART_EXE_NAME));
+        remove_if_exists(&staging.join(NEW_EXE_NAME));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn apply_staged_update_and_restart(
+    app: tauri::AppHandle,
+    from_version: String,
+    to_version: String,
+) -> Result<(), String> {
+    let (exe, exe_dir) = current_exe_location()?;
+    let staging = resolve_staging_dir(&exe_dir);
+    let new = staging.join(NEW_EXE_NAME);
+    let bytes = fs::read(&new).map_err(|_| "No staged update was found. Please download the update again.".to_string())?;
+    if !is_valid_windows_pe(&bytes) {
+        remove_if_exists(&new);
+        return Err("The staged update is not a valid Windows program. LUMINA.exe was not changed.".to_string());
+    }
+    check_dir_writable(&exe_dir)?;
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, from_version, to_version, exe);
+        Err("Applying an update and restarting is only supported in the Windows desktop build.".to_string())
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let staged_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let pending = serde_json::json!({
+            "fromVersion": sanitize_version(&from_version),
+            "toVersion": sanitize_version(&to_version),
+            "stagedAt": staged_at,
+        });
+        remove_if_exists(&staging.join(ROLLBACK_FILE));
+        fs::write(staging.join(PENDING_FILE), pending.to_string())
+            .map_err(|e| format!("Could not write the update marker: {e}"))?;
+
+        let failed = staging.join(format!("failed-v{}.exe", sanitize_version(&to_version)));
+        let old = exe_dir.join(OLD_EXE_NAME);
+        let script = generate_apply_update_ps1(
+            std::process::id(),
+            &ScriptPaths {
+                exe_path: &exe,
+                old_exe_path: &old,
+                new_exe_path: &new,
+                staging_dir: &staging,
+                failed_exe_path: &failed,
+            },
+            &from_version,
+            &to_version,
+        );
+        let script_path = staging.join(SCRIPT_FILE);
+        // UTF-8 BOM so Windows PowerShell 5.1 reads non-ASCII path characters correctly.
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(script.as_bytes());
+        fs::write(&script_path, bytes).map_err(|e| format!("Could not write the updater script: {e}"))?;
+
+        let spawned = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
+            .arg(&script_path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        if let Err(e) = spawned {
+            remove_if_exists(&staging.join(PENDING_FILE));
+            return Err(format!("Could not start the updater script: {e}"));
+        }
+        app.exit(0);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn complete_startup_update_check() -> Result<StartupUpdateStatus, String> {
+    let (_exe, exe_dir) = current_exe_location()?;
+    Ok(startup_update_check(&exe_dir))
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("lumina-updater-{name}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fake_pe(extra: usize) -> Vec<u8> {
+        let mut v = b"MZ".to_vec();
+        v.extend(std::iter::repeat(0x42u8).take(62 + extra));
+        v
+    }
+
+    #[test]
+    fn pe_header_validation() {
+        assert!(is_valid_windows_pe(&fake_pe(0)));
+        assert!(is_valid_windows_pe(&fake_pe(1000)));
+        assert!(!is_valid_windows_pe(&fake_pe(0)[..63]), "truncated");
+        assert!(!is_valid_windows_pe(b""), "empty");
+        assert!(!is_valid_windows_pe(b"MZ"));
+        let mut html = b"<!DOCTYPE html><html>Not Found</html>".to_vec();
+        html.resize(200, b' ');
+        assert!(!is_valid_windows_pe(&html), "garbage");
+        let mut elf = fake_pe(10);
+        elf[0] = 0x7f;
+        elf[1] = b'E';
+        assert!(!is_valid_windows_pe(&elf));
+    }
+
+    #[test]
+    fn sha256_verification_match_and_mismatch() {
+        let dir = temp_dir("sha");
+        let file = dir.join("a.bin");
+        fs::write(&file, b"abc").unwrap();
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256_file_hex(&file).unwrap(), abc);
+        assert!(verify_sha256_file(&file, abc).is_ok());
+        assert!(verify_sha256_file(&file, &abc.to_ascii_uppercase()).is_ok());
+        assert!(verify_sha256_file(&file, &format!("sha256:{abc}")).is_ok());
+        let err = verify_sha256_file(&file, &"0".repeat(64)).unwrap_err();
+        assert!(err.contains("Checksum mismatch"));
+        assert!(verify_sha256_file(&file, "not-a-hash").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staging_path_resolution() {
+        let exe_dir = Path::new("E:\\Apps\\LUMINA");
+        assert_eq!(
+            resolve_staging_dir(exe_dir),
+            exe_dir.join("LUMINA-Data").join(".update-staging")
+        );
+        let dir = temp_dir("writable");
+        assert!(check_dir_writable(&dir).is_ok());
+        assert!(!dir.join(".lumina-update-write-test").exists());
+        assert!(check_dir_writable(&dir.join("missing")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_url_rules() {
+        assert!(is_allowed_download_url("https://github.com/kory/lumina/releases/download/v0.2.0/LUMINA.exe"));
+        assert!(is_allowed_download_url("http://127.0.0.1:8080/LUMINA.exe"));
+        assert!(is_allowed_download_url("http://localhost/LUMINA.exe"));
+        assert!(!is_allowed_download_url("http://example.com/LUMINA.exe"));
+        assert!(!is_allowed_download_url("http://127.0.0.1.evil.com/x"));
+        assert!(!is_allowed_download_url("file:///C:/LUMINA.exe"));
+        assert!(!is_allowed_download_url("https://"));
+        assert!(!is_allowed_download_url("https://exa mple.com/x"));
+    }
+
+    #[test]
+    fn finalize_rejects_bad_downloads_and_accepts_good_ones() {
+        let dir = temp_dir("finalize");
+        let part = dir.join(PART_EXE_NAME);
+        let new = dir.join(NEW_EXE_NAME);
+
+        fs::write(&part, b"").unwrap();
+        assert!(finalize_staged_file(&part, &new, None).unwrap_err().contains("empty"));
+        assert!(!part.exists() && !new.exists());
+
+        let mut junk = b"<html>oops</html>".to_vec();
+        junk.resize(500, b'.');
+        fs::write(&part, &junk).unwrap();
+        assert!(finalize_staged_file(&part, &new, None).unwrap_err().contains("MZ"));
+        assert!(!part.exists() && !new.exists());
+
+        fs::write(&part, fake_pe(500)).unwrap();
+        assert!(finalize_staged_file(&part, &new, Some(&"f".repeat(64))).is_err());
+        assert!(!part.exists() && !new.exists());
+
+        let pe = fake_pe(500);
+        fs::write(&part, &pe).unwrap();
+        let good = {
+            let mut h = Sha256::new();
+            h.update(&pe);
+            hex::encode(h.finalize())
+        };
+        let staged = finalize_staged_file(&part, &new, Some(&good)).unwrap();
+        assert_eq!(staged.bytes, pe.len() as u64);
+        assert_eq!(staged.sha256, good);
+        assert!(new.exists() && !part.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_check_state_transitions() {
+        // pending.json -> updated + cleanup
+        let dir = temp_dir("pending");
+        let staging = resolve_staging_dir(&dir);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(
+            staging.join(PENDING_FILE),
+            r#"{"fromVersion":"0.1.0","toVersion":"0.2.0","stagedAt":1}"#,
+        )
+        .unwrap();
+        fs::write(dir.join(OLD_EXE_NAME), b"old").unwrap();
+        assert_eq!(
+            startup_update_check(&dir),
+            StartupUpdateStatus::Updated {
+                from_version: "0.1.0".into(),
+                to_version: "0.2.0".into()
+            }
+        );
+        assert!(!staging.join(PENDING_FILE).exists());
+        assert!(!dir.join(OLD_EXE_NAME).exists());
+        assert_eq!(startup_update_check(&dir), StartupUpdateStatus::None);
+        let _ = fs::remove_dir_all(&dir);
+
+        // rollback.json -> rolled-back + cleanup
+        let dir = temp_dir("rollback");
+        let staging = resolve_staging_dir(&dir);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(
+            staging.join(ROLLBACK_FILE),
+            "\u{feff}{\"fromVersion\":\"0.1.0\",\"toVersion\":\"0.2.0\",\"reason\":\"new version exited before finishing startup\"}",
+        )
+        .unwrap();
+        assert_eq!(
+            startup_update_check(&dir),
+            StartupUpdateStatus::RolledBack {
+                from_version: "0.1.0".into(),
+                to_version: "0.2.0".into(),
+                reason: "new version exited before finishing startup".into()
+            }
+        );
+        assert!(!staging.join(ROLLBACK_FILE).exists());
+        let _ = fs::remove_dir_all(&dir);
+
+        // neither -> none
+        let dir = temp_dir("none");
+        assert_eq!(startup_update_check(&dir), StartupUpdateStatus::None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_status_serializes_with_camel_case_tag() {
+        let v = serde_json::to_value(StartupUpdateStatus::RolledBack {
+            from_version: "0.1.0".into(),
+            to_version: "0.2.0".into(),
+            reason: "x".into(),
+        })
+        .unwrap();
+        assert_eq!(v["status"], "rolled-back");
+        assert_eq!(v["fromVersion"], "0.1.0");
+        assert_eq!(serde_json::to_value(StartupUpdateStatus::None).unwrap()["status"], "none");
+    }
+
+    #[test]
+    fn powershell_script_contents_and_quoting() {
+        let exe_dir = Path::new("E:\\Kory's Apps\\LUMINA Studio");
+        let staging = resolve_staging_dir(exe_dir);
+        let exe = exe_dir.join("LUMINA.exe");
+        let old = exe_dir.join(OLD_EXE_NAME);
+        let new = staging.join(NEW_EXE_NAME);
+        let failed = staging.join("failed-v0.2.0.exe");
+        let script = generate_apply_update_ps1(
+            4242,
+            &ScriptPaths {
+                exe_path: &exe,
+                old_exe_path: &old,
+                new_exe_path: &new,
+                staging_dir: &staging,
+                failed_exe_path: &failed,
+            },
+            "0.1.0",
+            "v0.2.0",
+        );
+        assert!(script.contains("$OldPid      = 4242"));
+        assert!(script.contains("AddSeconds(15)"));
+        assert!(script.contains(&format!("$ExePath     = {}", ps_quote(&path_str(&exe)))));
+        assert!(script.contains(&format!("$OldExePath  = {}", ps_quote(&path_str(&old)))));
+        assert!(script.contains("Kory''s Apps"));
+        assert!(script.contains("LUMINA.new.exe'"));
+        assert!(script.contains("Move-Item -LiteralPath $ExePath -Destination $OldExePath -Force"));
+        assert!(script.contains("Move-Item -LiteralPath $NewExePath -Destination $ExePath -Force"));
+        assert!(script.contains("Start-Process -FilePath $ExePath"));
+        assert!(script.contains("-PassThru"));
+        assert!(script.contains("AddSeconds(10)"));
+        assert!(script.contains("Start-Sleep -Milliseconds 250"));
+        assert!(script.contains("pending.json"));
+        assert!(script.contains("Move-Item -LiteralPath $OldExePath -Destination $ExePath -Force"));
+        assert!(script.contains("failed-v0.2.0.exe"));
+        assert!(script.contains("rollback.json"));
+        assert!(script.contains("$ToVersion   = '0.2.0'"));
+        assert!(script.contains("Stop-Process -Id $proc.Id -Force"));
+        assert_eq!(ps_quote("a'b"), "'a''b'");
+        assert_eq!(sanitize_version("v1.2.3-beta.1"), "1.2.3-beta.1");
+        assert_eq!(sanitize_version("../x y"), "..xy");
+    }
+}

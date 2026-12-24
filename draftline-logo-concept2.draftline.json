@@ -1,0 +1,2118 @@
+{
+  "version": 1,
+  "name": "Draftline Logo Concept 2",
+  "artboard": {
+    "id": "artboard-1",
+    "name": "Wide Banner 24 × 8 in",
+    "presetId": "wide-badge",
+    "width": 2304,
+    "height": 768,
+    "dpi": 150,
+    "unit": "in",
+    "background": "#ffffff"
+  },
+  "paths": [
+    {
+      "id": "logo-piece-1",
+      "name": "D (bottom)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-1",
+          "x": 166,
+          "y": 445.01,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-2",
+          "x": 203.89,
+          "y": 443.09,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-3",
+          "x": 210.8,
+          "y": 450,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-4",
+          "x": 347.45,
+          "y": 450,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-5",
+          "x": 360.3,
+          "y": 448.2,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-6",
+          "x": 361.7,
+          "y": 447.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-7",
+          "x": 368,
+          "y": 439.45,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-8",
+          "x": 368,
+          "y": 434.76,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-9",
+          "x": 402,
+          "y": 433.04,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-10",
+          "x": 402,
+          "y": 436,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-11",
+          "x": 389.27,
+          "y": 466.73,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-12",
+          "x": 384.73,
+          "y": 471.27,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-13",
+          "x": 354,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-14",
+          "x": 184,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-15",
+          "x": 166,
+          "y": 466,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#a855f7",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-2",
+      "name": "D (top)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-16",
+          "x": 173.5,
+          "y": 298.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-17",
+          "x": 191.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-18",
+          "x": 361.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-19",
+          "x": 392.23,
+          "y": 293.23,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-20",
+          "x": 396.77,
+          "y": 297.77,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-21",
+          "x": 409.5,
+          "y": 328.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-22",
+          "x": 409.5,
+          "y": 419.53,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-23",
+          "x": 375.5,
+          "y": 421.25,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-24",
+          "x": 375.5,
+          "y": 325.05,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-25",
+          "x": 369.2,
+          "y": 316.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-26",
+          "x": 367.8,
+          "y": 316.3,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-27",
+          "x": 354.95,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-28",
+          "x": 218.3,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-29",
+          "x": 207.5,
+          "y": 325.3,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-30",
+          "x": 207.5,
+          "y": 429.77,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-31",
+          "x": 173.5,
+          "y": 431.49,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#b46df8",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-3",
+      "name": "R (bottom) 1",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-32",
+          "x": 428,
+          "y": 431.72,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-33",
+          "x": 462,
+          "y": 430,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-34",
+          "x": 462,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-35",
+          "x": 446.7,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-36",
+          "x": 443.3,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-37",
+          "x": 428,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#9969f3",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-4",
+      "name": "R (bottom) 2",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-38",
+          "x": 582.23,
+          "y": 423.9,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-39",
+          "x": 623,
+          "y": 421.83,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-40",
+          "x": 650.79,
+          "y": 468.53,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-41",
+          "x": 642,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-42",
+          "x": 636,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-43",
+          "x": 608.79,
+          "y": 468.53,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#9969f3",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-5",
+      "name": "R (top)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-44",
+          "x": 435.5,
+          "y": 298.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-45",
+          "x": 453.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-46",
+          "x": 619.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-47",
+          "x": 650.23,
+          "y": 293.23,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-48",
+          "x": 654.77,
+          "y": 297.77,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-49",
+          "x": 667.5,
+          "y": 328.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-50",
+          "x": 667.5,
+          "y": 353.95,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-51",
+          "x": 655.8,
+          "y": 382.2,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-52",
+          "x": 649.14,
+          "y": 388.86,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-53",
+          "x": 630.7,
+          "y": 396.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-54",
+          "x": 617.5,
+          "y": 396.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-55",
+          "x": 624.71,
+          "y": 408.61,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-56",
+          "x": 583.94,
+          "y": 410.68,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-57",
+          "x": 575.5,
+          "y": 396.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-58",
+          "x": 469.5,
+          "y": 396.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-59",
+          "x": 469.5,
+          "y": 416.48,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-60",
+          "x": 435.5,
+          "y": 418.21,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#a77ef5",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false,
+      "subpaths": [
+        [
+          {
+            "id": "a-logo-61",
+            "x": 469.5,
+            "y": 325.3,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-62",
+            "x": 469.5,
+            "y": 351.7,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-63",
+            "x": 480.3,
+            "y": 362.5,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-64",
+            "x": 610.59,
+            "y": 362.5,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-65",
+            "x": 625.8,
+            "y": 356.2,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-66",
+            "x": 627.2,
+            "y": 354.8,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-67",
+            "x": 633.5,
+            "y": 339.59,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-68",
+            "x": 633.5,
+            "y": 325.05,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-69",
+            "x": 627.2,
+            "y": 316.7,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-70",
+            "x": 625.8,
+            "y": 316.3,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-71",
+            "x": 612.95,
+            "y": 314.5,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          },
+          {
+            "id": "a-logo-72",
+            "x": 480.3,
+            "y": 314.5,
+            "inHandle": null,
+            "outHandle": null,
+            "mode": "corner"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "logo-piece-6",
+      "name": "A (bottom)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-73",
+          "x": 692.43,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-74",
+          "x": 714.05,
+          "y": 417.21,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-75",
+          "x": 894.12,
+          "y": 408.08,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-76",
+          "x": 919.57,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-77",
+          "x": 909.41,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-78",
+          "x": 905.72,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-79",
+          "x": 882.7,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-80",
+          "x": 871.48,
+          "y": 442,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-81",
+          "x": 740.52,
+          "y": 442,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-82",
+          "x": 729.3,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-83",
+          "x": 706.28,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-84",
+          "x": 702.59,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#8a7cef",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-7",
+      "name": "A (top)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-85",
+          "x": 725.85,
+          "y": 403.48,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-86",
+          "x": 770.53,
+          "y": 297.1,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-87",
+          "x": 795.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-88",
+          "x": 831.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-89",
+          "x": 856.47,
+          "y": 297.1,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-90",
+          "x": 897.5,
+          "y": 394.78,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-91",
+          "x": 859.07,
+          "y": 396.73,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-92",
+          "x": 860.52,
+          "y": 394.54,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-93",
+          "x": 817.68,
+          "y": 292.55,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-94",
+          "x": 809.32,
+          "y": 292.55,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-95",
+          "x": 766.48,
+          "y": 394.54,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-96",
+          "x": 770.9,
+          "y": 401.2,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#9a8ef1",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-8",
+      "name": "F (bottom)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-97",
+          "x": 952,
+          "y": 405.15,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-98",
+          "x": 1120.07,
+          "y": 396.63,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-99",
+          "x": 1112.7,
+          "y": 404,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-100",
+          "x": 986,
+          "y": 404,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-101",
+          "x": 986,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-102",
+          "x": 970.7,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-103",
+          "x": 967.3,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-104",
+          "x": 952,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#7a90eb",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-9",
+      "name": "F (top)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-105",
+          "x": 959.5,
+          "y": 298.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-106",
+          "x": 977.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-107",
+          "x": 1134.2,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-108",
+          "x": 1149.5,
+          "y": 295.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-109",
+          "x": 1149.5,
+          "y": 299.2,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-110",
+          "x": 1134.2,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-111",
+          "x": 993.5,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-112",
+          "x": 993.5,
+          "y": 366.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-113",
+          "x": 1120.2,
+          "y": 366.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-114",
+          "x": 1135.5,
+          "y": 381.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-115",
+          "x": 1135.5,
+          "y": 382.71,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-116",
+          "x": 959.5,
+          "y": 391.64,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#8da0ee",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-10",
+      "name": "T (bottom)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-117",
+          "x": 1253,
+          "y": 389.88,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-118",
+          "x": 1287,
+          "y": 388.16,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-119",
+          "x": 1287,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-120",
+          "x": 1271.7,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-121",
+          "x": 1268.3,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-122",
+          "x": 1253,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#6ba4e7",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-11",
+      "name": "T (top)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-123",
+          "x": 1175.5,
+          "y": 295.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-124",
+          "x": 1190.8,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-125",
+          "x": 1364.2,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-126",
+          "x": 1379.5,
+          "y": 295.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-127",
+          "x": 1379.5,
+          "y": 299.2,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-128",
+          "x": 1364.2,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-129",
+          "x": 1294.5,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-130",
+          "x": 1294.5,
+          "y": 374.65,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-131",
+          "x": 1260.5,
+          "y": 376.37,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-132",
+          "x": 1260.5,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-133",
+          "x": 1190.8,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-134",
+          "x": 1175.5,
+          "y": 299.2,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#80b1ea",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-12",
+      "name": "L (bottom)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-135",
+          "x": 1398,
+          "y": 382.53,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-136",
+          "x": 1432,
+          "y": 380.81,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-137",
+          "x": 1432,
+          "y": 450,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-138",
+          "x": 1566.7,
+          "y": 450,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-139",
+          "x": 1582,
+          "y": 465.3,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-140",
+          "x": 1582,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-141",
+          "x": 1566.7,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-142",
+          "x": 1416,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-143",
+          "x": 1398,
+          "y": 466,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#5cb7e2",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-13",
+      "name": "L (top)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-144",
+          "x": 1405.5,
+          "y": 295.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-145",
+          "x": 1420.8,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-146",
+          "x": 1424.2,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-147",
+          "x": 1439.5,
+          "y": 295.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-148",
+          "x": 1439.5,
+          "y": 367.29,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-149",
+          "x": 1405.5,
+          "y": 369.02,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#73c1e6",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-14",
+      "name": "I (bottom)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-150",
+          "x": 1608,
+          "y": 371.88,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-151",
+          "x": 1664,
+          "y": 369.04,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-152",
+          "x": 1664,
+          "y": 466,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-153",
+          "x": 1646,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-154",
+          "x": 1626,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-155",
+          "x": 1608,
+          "y": 466,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#4dcbde",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-15",
+      "name": "I (top)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-156",
+          "x": 1615.5,
+          "y": 298.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-157",
+          "x": 1633.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-158",
+          "x": 1653.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-159",
+          "x": 1671.5,
+          "y": 298.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-160",
+          "x": 1671.5,
+          "y": 355.53,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-161",
+          "x": 1615.5,
+          "y": 358.37,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#66d2e3",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-16",
+      "name": "N (bottom) 1",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-162",
+          "x": 1690,
+          "y": 367.72,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-163",
+          "x": 1724,
+          "y": 366,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-164",
+          "x": 1724,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-165",
+          "x": 1708.7,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-166",
+          "x": 1705.3,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-167",
+          "x": 1690,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#3ddeda",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-17",
+      "name": "N (bottom) 2",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-168",
+          "x": 1760.51,
+          "y": 364.15,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-169",
+          "x": 1809.71,
+          "y": 361.65,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-170",
+          "x": 1888,
+          "y": 440.73,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-171",
+          "x": 1888,
+          "y": 357.68,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-172",
+          "x": 1922,
+          "y": 355.96,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-173",
+          "x": 1922,
+          "y": 466,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-174",
+          "x": 1904,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-175",
+          "x": 1897.16,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-176",
+          "x": 1866.5,
+          "y": 471.21,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#3ddeda",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-18",
+      "name": "N (top) 1",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-177",
+          "x": 1697.5,
+          "y": 298.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-178",
+          "x": 1715.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-179",
+          "x": 1722.34,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-180",
+          "x": 1753,
+          "y": 293.29,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-181",
+          "x": 1807.77,
+          "y": 348.62,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-182",
+          "x": 1758.57,
+          "y": 351.11,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-183",
+          "x": 1731.5,
+          "y": 323.77,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-184",
+          "x": 1731.5,
+          "y": 352.49,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-185",
+          "x": 1697.5,
+          "y": 354.21,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#58e3df",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-19",
+      "name": "N (top) 2",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-186",
+          "x": 1895.5,
+          "y": 295.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-187",
+          "x": 1910.8,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-188",
+          "x": 1914.2,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-189",
+          "x": 1929.5,
+          "y": 295.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-190",
+          "x": 1929.5,
+          "y": 342.45,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-191",
+          "x": 1895.5,
+          "y": 344.17,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#58e3df",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-20",
+      "name": "E (bottom)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-192",
+          "x": 1948,
+          "y": 354.64,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-193",
+          "x": 1982,
+          "y": 352.92,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-194",
+          "x": 1982,
+          "y": 368,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-195",
+          "x": 2108.7,
+          "y": 368,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-196",
+          "x": 2124,
+          "y": 383.3,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-197",
+          "x": 2124,
+          "y": 386.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-198",
+          "x": 2108.7,
+          "y": 402,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-199",
+          "x": 1982,
+          "y": 402,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-200",
+          "x": 1982,
+          "y": 450,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-201",
+          "x": 2122.7,
+          "y": 450,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-202",
+          "x": 2138,
+          "y": 465.3,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-203",
+          "x": 2138,
+          "y": 468.7,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-204",
+          "x": 2122.7,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-205",
+          "x": 1966,
+          "y": 484,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-206",
+          "x": 1948,
+          "y": 466,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#2ef2d6",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    },
+    {
+      "id": "logo-piece-21",
+      "name": "E (top)",
+      "kind": "path",
+      "anchors": [
+        {
+          "id": "a-logo-207",
+          "x": 1955.5,
+          "y": 298.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-208",
+          "x": 1973.5,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-209",
+          "x": 2130.2,
+          "y": 280.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-210",
+          "x": 2145.5,
+          "y": 295.8,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-211",
+          "x": 2145.5,
+          "y": 299.2,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-212",
+          "x": 2130.2,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-213",
+          "x": 1989.5,
+          "y": 314.5,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-214",
+          "x": 1989.5,
+          "y": 339.4,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        },
+        {
+          "id": "a-logo-215",
+          "x": 1955.5,
+          "y": 341.13,
+          "inHandle": null,
+          "outHandle": null,
+          "mode": "corner"
+        }
+      ],
+      "closed": true,
+      "style": {
+        "fill": "#4bf4dc",
+        "stroke": null,
+        "strokeWidth": 1,
+        "strokeCap": "butt",
+        "strokeJoin": "miter",
+        "opacity": 1
+      },
+      "visible": true,
+      "locked": false
+    }
+  ]
+}

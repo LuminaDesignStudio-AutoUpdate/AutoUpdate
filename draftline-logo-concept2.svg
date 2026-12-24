@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="22.21in" height="4.38in" viewBox="0 0 2132 420">
+  <title>DRAFTLINE logo - Concept 2 (sliced)</title>
+  <defs>
+    <linearGradient id="draftline-holo" gradientUnits="userSpaceOnUse" x1="80" y1="310" x2="2052" y2="110">
+      <stop offset="0" stop-color="#7c3aed"/>
+      <stop offset="0.35" stop-color="#a855f7"/>
+      <stop offset="0.7" stop-color="#2ef2d6"/>
+      <stop offset="1" stop-color="#6366f1"/>
+    </linearGradient>
+    <filter id="teal-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="2132" height="420" color-interpolation-filters="sRGB">
+      <feDropShadow dx="1" dy="5" stdDeviation="4" flood-color="#2ef2d6" flood-opacity="0.6"/>
+    </filter>
+  </defs>
+  <path id="piece-1" data-name="D (bottom)" d="M80 271.01L117.89 269.09L124.8 276L261.45 276L274.3 274.2L275.7 273.8L282 265.45L282 260.76L316 259.04L316 262L303.27 292.73L298.73 297.27L268 310L98 310L80 292Z" fill="url(#draftline-holo)"/>
+  <path id="piece-3" data-name="R (bottom) 1" d="M342 257.72L376 256L376 294.7L360.7 310L357.3 310L342 294.7Z" fill="url(#draftline-holo)"/>
+  <path id="piece-4" data-name="R (bottom) 2" d="M496.23 249.9L537 247.83L564.79 294.53L556 310L550 310L522.79 294.53Z" fill="url(#draftline-holo)"/>
+  <path id="piece-6" data-name="A (bottom)" d="M606.43 294.7L628.05 243.21L808.12 234.08L833.57 294.7L823.41 310L819.72 310L796.7 294.7L785.48 268L654.52 268L643.3 294.7L620.28 310L616.59 310Z" fill="url(#draftline-holo)"/>
+  <path id="piece-8" data-name="F (bottom)" d="M866 231.15L1034.07 222.63L1026.7 230L900 230L900 294.7L884.7 310L881.3 310L866 294.7Z" fill="url(#draftline-holo)"/>
+  <path id="piece-10" data-name="T (bottom)" d="M1167 215.88L1201 214.16L1201 294.7L1185.7 310L1182.3 310L1167 294.7Z" fill="url(#draftline-holo)"/>
+  <path id="piece-12" data-name="L (bottom)" d="M1312 208.53L1346 206.81L1346 276L1480.7 276L1496 291.3L1496 294.7L1480.7 310L1330 310L1312 292Z" fill="url(#draftline-holo)"/>
+  <path id="piece-14" data-name="I (bottom)" d="M1522 197.88L1578 195.04L1578 292L1560 310L1540 310L1522 292Z" fill="url(#draftline-holo)"/>
+  <path id="piece-16" data-name="N (bottom) 1" d="M1604 193.72L1638 192L1638 294.7L1622.7 310L1619.3 310L1604 294.7Z" fill="url(#draftline-holo)"/>
+  <path id="piece-17" data-name="N (bottom) 2" d="M1674.51 190.15L1723.71 187.65L1802 266.73L1802 183.68L1836 181.96L1836 292L1818 310L1811.16 310L1780.5 297.21Z" fill="url(#draftline-holo)"/>
+  <path id="piece-20" data-name="E (bottom)" d="M1862 180.64L1896 178.92L1896 194L2022.7 194L2038 209.3L2038 212.7L2022.7 228L1896 228L1896 276L2036.7 276L2052 291.3L2052 294.7L2036.7 310L1880 310L1862 292Z" fill="url(#draftline-holo)"/>
+  <g id="upper-half" filter="url(#teal-glow)">
+    <path id="piece-2" data-name="D (top)" d="M87.5 124.5L105.5 106.5L275.5 106.5L306.23 119.23L310.77 123.77L323.5 154.5L323.5 245.53L289.5 247.25L289.5 151.05L283.2 142.7L281.8 142.3L268.95 140.5L132.3 140.5L121.5 151.3L121.5 255.77L87.5 257.49Z" fill="url(#draftline-holo)"/>
+    <path id="piece-5" data-name="R (top)" d="M349.5 124.5L367.5 106.5L533.5 106.5L564.23 119.23L568.77 123.77L581.5 154.5L581.5 179.95L569.8 208.2L563.14 214.86L544.7 222.5L531.5 222.5L538.71 234.61L497.94 236.68L489.5 222.5L383.5 222.5L383.5 242.48L349.5 244.21Z M383.5 151.3L383.5 177.7L394.3 188.5L524.59 188.5L539.8 182.2L541.2 180.8L547.5 165.59L547.5 151.05L541.2 142.7L539.8 142.3L526.95 140.5L394.3 140.5Z" fill="url(#draftline-holo)" fill-rule="evenodd"/>
+    <path id="piece-7" data-name="A (top)" d="M639.85 229.48L684.53 123.1L709.5 106.5L745.5 106.5L770.47 123.1L811.5 220.78L773.07 222.73L774.52 220.54L731.68 118.55L723.32 118.55L680.48 220.54L684.9 227.2Z" fill="url(#draftline-holo)"/>
+    <path id="piece-9" data-name="F (top)" d="M873.5 124.5L891.5 106.5L1048.2 106.5L1063.5 121.8L1063.5 125.2L1048.2 140.5L907.5 140.5L907.5 192.5L1034.2 192.5L1049.5 207.8L1049.5 208.71L873.5 217.64Z" fill="url(#draftline-holo)"/>
+    <path id="piece-11" data-name="T (top)" d="M1089.5 121.8L1104.8 106.5L1278.2 106.5L1293.5 121.8L1293.5 125.2L1278.2 140.5L1208.5 140.5L1208.5 200.65L1174.5 202.37L1174.5 140.5L1104.8 140.5L1089.5 125.2Z" fill="url(#draftline-holo)"/>
+    <path id="piece-13" data-name="L (top)" d="M1319.5 121.8L1334.8 106.5L1338.2 106.5L1353.5 121.8L1353.5 193.29L1319.5 195.02Z" fill="url(#draftline-holo)"/>
+    <path id="piece-15" data-name="I (top)" d="M1529.5 124.5L1547.5 106.5L1567.5 106.5L1585.5 124.5L1585.5 181.53L1529.5 184.37Z" fill="url(#draftline-holo)"/>
+    <path id="piece-18" data-name="N (top) 1" d="M1611.5 124.5L1629.5 106.5L1636.34 106.5L1667 119.29L1721.77 174.62L1672.57 177.11L1645.5 149.77L1645.5 178.49L1611.5 180.21Z" fill="url(#draftline-holo)"/>
+    <path id="piece-19" data-name="N (top) 2" d="M1809.5 121.8L1824.8 106.5L1828.2 106.5L1843.5 121.8L1843.5 168.45L1809.5 170.17Z" fill="url(#draftline-holo)"/>
+    <path id="piece-21" data-name="E (top)" d="M1869.5 124.5L1887.5 106.5L2044.2 106.5L2059.5 121.8L2059.5 125.2L2044.2 140.5L1903.5 140.5L1903.5 165.4L1869.5 167.13Z" fill="url(#draftline-holo)"/>
+  </g>
+</svg>

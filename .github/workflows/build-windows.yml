@@ -1,0 +1,112 @@
+name: Build portable Windows LUMINA.exe
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Unit tests
+        run: npx vitest run
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build portable LUMINA.exe
+        run: npx tauri build --no-bundle
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $releaseDir = "src-tauri/target/release"
+          $exe = @("LUMINA.exe", "lumina.exe") | ForEach-Object { Join-Path $releaseDir $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $exe) { throw "Compiled exe not found in $releaseDir" }
+          $stage = "portable-package"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $exe (Join-Path $stage "LUMINA.exe") -Force
+          @"
+          LUMINA Design Studio - portable Windows build
+
+          Run LUMINA.exe directly (no installation needed) from any folder or USB flash drive.
+          Requires Windows 10/11 with Microsoft Edge WebView2 Runtime (included with Windows 11
+          and current Windows 10).
+
+          Portable settings:
+          On first launch LUMINA creates a "LUMINA-Data" folder next to LUMINA.exe.
+          Your custom swatch libraries, workspace presets, dock layout, tool rail width and
+          auto-recovery draft are stored there, so the whole setup travels with the drive.
+
+          Saving:
+          Ctrl+S saves in place to the current file (asks where to save the first time).
+          Ctrl+Shift+S is Save As.
+
+          Updating:
+          Close LUMINA and replace LUMINA.exe with the newer one. Keep LUMINA-Data.
+          "@ | Set-Content -Path (Join-Path $stage "README.txt") -Encoding UTF8
+          Compress-Archive -Path "$stage/*" -DestinationPath "LUMINA-Windows-Portable.zip" -Force
+
+      - name: Upload portable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: LUMINA-Windows-Portable
+          path: LUMINA-Windows-Portable.zip
+
+      - name: Upload standalone LUMINA.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: LUMINA-exe
+          path: portable-package/LUMINA.exe
+
+      - name: Write LUMINA.exe.sha256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "portable-package/LUMINA.exe").Hash.ToLower()
+          "$hash  LUMINA.exe" | Set-Content -Path "portable-package/LUMINA.exe.sha256" -Encoding ascii -NoNewline
+
+      - name: Upload LUMINA.exe checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: LUMINA-exe-sha256
+          path: portable-package/LUMINA.exe.sha256
+
+      - name: Attach LUMINA.exe and LUMINA.exe.sha256 to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$env:GITHUB_REF_NAME" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "$env:GITHUB_REF_NAME" --title "LUMINA $env:GITHUB_REF_NAME" --generate-notes
+          }
+          gh release upload "$env:GITHUB_REF_NAME" "portable-package/LUMINA.exe" "portable-package/LUMINA.exe.sha256" "LUMINA-Windows-Portable.zip" --clobber

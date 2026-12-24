@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+release/
+backup-*
+brand/backup-*
+verification-notes/
+scratch/
+*.log
+.DS_Store
