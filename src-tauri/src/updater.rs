@@ -518,9 +518,52 @@ pub fn startup_update_check(exe_dir: &Path) -> StartupUpdateStatus {
     StartupUpdateStatus::None
 }
 
+/// Largest checksum file accepted (64 KiB). Real .sha256 files are well under 1 KiB.
+pub const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
+
+/// Download the published checksum file (e.g. LUMINA.exe.sha256) in the Rust backend.
+/// Runs outside WebView2, so GitHub's redirect to release-assets.githubusercontent.com
+/// is not subject to CORS. Returns the raw UTF-8 text of the checksum file.
+pub fn fetch_checksum_text(url: &str) -> Result<String, String> {
+    if !is_allowed_download_url(url) {
+        return Err("Update checksum URL must use https://.".to_string());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(30))
+        .user_agent("LUMINA-Updater")
+        .build();
+    let response = match agent.get(url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, _)) => {
+            return Err(format!("Could not download the published checksum (HTTP {code})."));
+        }
+        Err(ureq::Error::Transport(_)) => {
+            return Err("Could not download the published checksum. Check your internet connection.".to_string());
+        }
+    };
+    let mut buf: Vec<u8> = Vec::new();
+    response
+        .into_reader()
+        .take((MAX_CHECKSUM_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| "Could not read the published checksum file.".to_string())?;
+    if buf.len() > MAX_CHECKSUM_BYTES {
+        return Err("Could not read the published checksum file.".to_string());
+    }
+    String::from_utf8(buf).map_err(|_| "Could not read the published checksum file.".to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Tauri commands
 // ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn fetch_update_checksum_text(checksum_url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_checksum_text(&checksum_url))
+        .await
+        .map_err(|_| "Could not download the published checksum.".to_string())?
+}
 
 #[tauri::command]
 pub async fn download_and_stage_update(
@@ -894,5 +937,135 @@ mod tests {
         assert_eq!(ps_quote("a'b"), "'a''b'");
         assert_eq!(sanitize_version("v1.2.3-beta.1"), "1.2.3-beta.1");
         assert_eq!(sanitize_version("../x y"), "..xy");
+    }
+
+    // ---- DS-30: checksum download in Rust (loopback servers) ----
+
+    use std::net::TcpListener;
+
+    /// Serve one HTTP response per accepted connection. Returns the base URL.
+    fn serve(responses: Vec<Vec<u8>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for resp in responses {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req = [0u8; 4096];
+                    let _ = stream.read(&mut req);
+                    let _ = stream.write_all(&resp);
+                    let _ = stream.flush();
+                }
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    fn http_ok(body: &[u8]) -> Vec<u8> {
+        let mut r = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        r.extend_from_slice(body);
+        r
+    }
+
+    #[test]
+    fn checksum_fetch_direct_200_returns_exact_text() {
+        let text = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  LUMINA.exe\n";
+        let base = serve(vec![http_ok(text.as_bytes())]);
+        assert_eq!(fetch_checksum_text(&format!("{base}/LUMINA.exe.sha256")).unwrap(), text);
+    }
+
+    #[test]
+    fn checksum_fetch_follows_302_redirect() {
+        let text = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210\n";
+        let b = serve(vec![http_ok(text.as_bytes())]);
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {b}/asset/LUMINA.exe.sha256\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        let a = serve(vec![redirect]);
+        assert_eq!(fetch_checksum_text(&format!("{a}/releases/download/v0.2.0/LUMINA.exe.sha256")).unwrap(), text);
+    }
+
+    #[test]
+    fn checksum_fetch_reports_http_404() {
+        let resp = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let base = serve(vec![resp]);
+        assert_eq!(
+            fetch_checksum_text(&format!("{base}/LUMINA.exe.sha256")).unwrap_err(),
+            "Could not download the published checksum (HTTP 404)."
+        );
+    }
+
+    #[test]
+    fn checksum_fetch_rejects_oversized_body() {
+        let big = vec![b'a'; MAX_CHECKSUM_BYTES + 1];
+        let base = serve(vec![http_ok(&big)]);
+        assert_eq!(
+            fetch_checksum_text(&format!("{base}/LUMINA.exe.sha256")).unwrap_err(),
+            "Could not read the published checksum file."
+        );
+        // Exactly at the limit is still accepted.
+        let exact = vec![b'b'; MAX_CHECKSUM_BYTES];
+        let base2 = serve(vec![http_ok(&exact)]);
+        assert_eq!(fetch_checksum_text(&format!("{base2}/LUMINA.exe.sha256")).unwrap().len(), MAX_CHECKSUM_BYTES);
+    }
+
+    #[test]
+    fn checksum_fetch_rejects_non_https_url() {
+        assert_eq!(
+            fetch_checksum_text("http://example.com/LUMINA.exe.sha256").unwrap_err(),
+            "Update checksum URL must use https://."
+        );
+        assert_eq!(
+            fetch_checksum_text("file:///C:/LUMINA.exe.sha256").unwrap_err(),
+            "Update checksum URL must use https://."
+        );
+    }
+
+    #[test]
+    fn checksum_fetch_then_download_and_verify_end_to_end() {
+        let dir = temp_dir("checksum-e2e");
+        let pe = fake_pe(500);
+        let digest = {
+            let mut h = Sha256::new();
+            h.update(&pe);
+            hex::encode(h.finalize())
+        };
+        let checksum_text = format!("{digest}  LUMINA.exe\n");
+        let cancel = AtomicBool::new(false);
+
+        // Matching checksum: staged successfully.
+        let cbase = serve(vec![http_ok(checksum_text.as_bytes())]);
+        let fetched = fetch_checksum_text(&format!("{cbase}/LUMINA.exe.sha256")).unwrap();
+        let expected = fetched.split_whitespace().next().unwrap().to_string();
+        assert_eq!(expected, digest);
+        let ebase = serve(vec![http_ok(&pe)]);
+        let part = dir.join(PART_EXE_NAME);
+        let new = dir.join(NEW_EXE_NAME);
+        download_to_part(&format!("{ebase}/LUMINA.exe"), &part, &cancel, |_, _| {}).unwrap();
+        let staged = finalize_staged_file(&part, &new, Some(&expected)).unwrap();
+        assert_eq!(staged.sha256, digest);
+        assert!(new.exists());
+        assert!(!part.exists());
+
+        // Tampered checksum: verification fails and the .part file is deleted.
+        let mut tampered = digest.clone();
+        let first = if tampered.starts_with('0') { '1' } else { '0' };
+        tampered.replace_range(0..1, &first.to_string());
+        let tbase = serve(vec![http_ok(format!("{tampered}  LUMINA.exe\n").as_bytes())]);
+        let bad = fetch_checksum_text(&format!("{tbase}/LUMINA.exe.sha256")).unwrap();
+        let bad = bad.split_whitespace().next().unwrap().to_string();
+        let ebase2 = serve(vec![http_ok(&pe)]);
+        let part2 = dir.join("tampered.part");
+        let new2 = dir.join("tampered.new");
+        download_to_part(&format!("{ebase2}/LUMINA.exe"), &part2, &cancel, |_, _| {}).unwrap();
+        let err = finalize_staged_file(&part2, &new2, Some(&bad)).unwrap_err();
+        assert!(err.starts_with("Checksum mismatch:"), "{err}");
+        assert!(!part2.exists());
+        assert!(!new2.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

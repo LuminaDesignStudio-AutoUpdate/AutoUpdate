@@ -179,15 +179,43 @@ export type ExpectedSha256Result =
 export async function fetchExpectedSha256(
   checksumUrl: string | null,
   fileName: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  fetchTextImpl?: (url: string) => Promise<string>
 ): Promise<ExpectedSha256Result> {
   if (!checksumUrl) return { ok: true, sha256: null };
-  try {
-    const res = await fetchImpl(checksumUrl, { cache: "no-store" });
-    if (!res.ok) {
-      return { ok: false, message: "Could not download the published checksum (HTTP " + res.status + ")." };
+  let text: string;
+  if (fetchTextImpl) {
+    // Desktop builds download the checksum through the Rust backend (no WebView2 CORS).
+    try {
+      text = await fetchTextImpl(checksumUrl);
+    } catch (err) {
+      // Tauri rejects invoke() with the Rust error string itself; plain Errors carry .message.
+      const message =
+        typeof err === "string"
+          ? err
+          : err instanceof Error
+            ? err.message
+            : "";
+      return {
+        ok: false,
+        message: message.trim()
+          ? message
+          : "Could not download the published checksum. Check your internet connection."
+      };
     }
-    const sha = parseSha256ForFile(await res.text(), fileName);
+  } else {
+    try {
+      const res = await fetchImpl(checksumUrl, { cache: "no-store" });
+      if (!res.ok) {
+        return { ok: false, message: "Could not download the published checksum (HTTP " + res.status + ")." };
+      }
+      text = await res.text();
+    } catch {
+      return { ok: false, message: "Could not download the published checksum. Check your internet connection." };
+    }
+  }
+  try {
+    const sha = parseSha256ForFile(text, fileName);
     if (!sha) {
       return { ok: false, message: "The published checksum file does not list " + fileName + "." };
     }

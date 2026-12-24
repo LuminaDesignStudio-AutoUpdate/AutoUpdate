@@ -40,6 +40,12 @@ export async function downloadAndStageUpdate(
   });
 }
 
+export async function fetchUpdateChecksumText(checksumUrl: string): Promise<string> {
+  if (!isTauriRuntime()) throw new Error("Self-update is only available in the Windows desktop app.");
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("fetch_update_checksum_text", { checksumUrl });
+}
+
 export async function cancelStagedUpdate(): Promise<void> {
   if (!isTauriRuntime()) return;
   const { invoke } = await import("@tauri-apps/api/core");

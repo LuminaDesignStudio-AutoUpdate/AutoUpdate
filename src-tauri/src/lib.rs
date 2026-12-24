@@ -477,7 +477,8 @@ pub fn run() {
             updater::download_and_stage_update,
             updater::cancel_staged_update,
             updater::apply_staged_update_and_restart,
-            updater::complete_startup_update_check
+            updater::complete_startup_update_check,
+            updater::fetch_update_checksum_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running LUMINA");

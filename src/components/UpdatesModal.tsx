@@ -17,6 +17,7 @@ import {
   applyStagedUpdateAndRestart,
   cancelStagedUpdate,
   downloadAndStageUpdate,
+  fetchUpdateChecksumText,
   onUpdateDownloadProgress,
   selfUpdateSupported
 } from "../bridge/updater";
@@ -105,7 +106,12 @@ export const UpdatesModal: React.FC<UpdatesModalProps> = ({ onClose, isDirty, on
         if (mountedRef.current) setProgress(p.percent);
       });
       // Checksum lookup happens only now, after the user clicked Update & Restart.
-      const checksum = await fetchExpectedSha256(release.checksumUrl, release.downloadName ?? "LUMINA.exe");
+      const checksum = await fetchExpectedSha256(
+        release.checksumUrl,
+        release.downloadName ?? "LUMINA.exe",
+        fetch,
+        selfUpdateSupported() ? fetchUpdateChecksumText : undefined
+      );
       if (!checksum.ok) throw new Error(checksum.message);
       if (cancelledRef.current) throw new Error("Update download cancelled.");
       await downloadAndStageUpdate(release.downloadUrl!, checksum.sha256, release.version);

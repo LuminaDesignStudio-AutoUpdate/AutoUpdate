@@ -125,6 +125,80 @@ describe("DS-27 fetchExpectedSha256", () => {
   });
 });
 
+describe("DS-30 fetchExpectedSha256 via Rust checksum fetcher (fetchTextImpl)", () => {
+  const noFetch = (async () => {
+    throw new Error("WebView fetch must not be used when fetchTextImpl is provided");
+  }) as unknown as typeof fetch;
+
+  it("parses valid sha256sum text returned by the Rust backend", async () => {
+    const urls: string[] = [];
+    const rust = async (url: string) => {
+      urls.push(url);
+      return HASH_B + "  other.zip\n" + HASH_A + "  LUMINA.exe\n";
+    };
+    expect(await fetchExpectedSha256("https://example.com/LUMINA.exe.sha256", "LUMINA.exe", noFetch, rust)).toEqual({
+      ok: true,
+      sha256: HASH_A
+    });
+    expect(urls).toEqual(["https://example.com/LUMINA.exe.sha256"]);
+  });
+
+  it("parses a bare-hash LUMINA.exe.sha256 file", async () => {
+    const rust = async () => HASH_A + "\n";
+    expect(await fetchExpectedSha256("https://example.com/LUMINA.exe.sha256", "LUMINA.exe", noFetch, rust)).toEqual({
+      ok: true,
+      sha256: HASH_A
+    });
+  });
+
+  it("reports when the checksum file does not list the file name", async () => {
+    const rust = async () => HASH_B + "  other.zip\n";
+    expect(await fetchExpectedSha256("https://example.com/sums", "LUMINA.exe", noFetch, rust)).toEqual({
+      ok: false,
+      message: "The published checksum file does not list LUMINA.exe."
+    });
+  });
+
+  it("preserves the exact Rust error string (Tauri rejects with a string)", async () => {
+    const rust404 = async () => {
+      throw "Could not download the published checksum (HTTP 404).";
+    };
+    expect(await fetchExpectedSha256("https://example.com/sums", "LUMINA.exe", noFetch, rust404)).toEqual({
+      ok: false,
+      message: "Could not download the published checksum (HTTP 404)."
+    });
+    const rustErr = async () => {
+      throw new Error("Could not read the published checksum file.");
+    };
+    expect(await fetchExpectedSha256("https://example.com/sums", "LUMINA.exe", noFetch, rustErr)).toEqual({
+      ok: false,
+      message: "Could not read the published checksum file."
+    });
+  });
+
+  it("falls back to the connection message when the error has no message", async () => {
+    for (const thrown of ["", "   ", {}, new Error("")]) {
+      const rust = async () => {
+        throw thrown;
+      };
+      expect(await fetchExpectedSha256("https://example.com/sums", "LUMINA.exe", noFetch, rust)).toEqual({
+        ok: false,
+        message: "Could not download the published checksum. Check your internet connection."
+      });
+    }
+  });
+
+  it("does not call the Rust fetcher when the release has no checksum asset", async () => {
+    let calls = 0;
+    const rust = async () => {
+      calls++;
+      return HASH_A;
+    };
+    expect(await fetchExpectedSha256(null, "LUMINA.exe", noFetch, rust)).toEqual({ ok: true, sha256: null });
+    expect(calls).toBe(0);
+  });
+});
+
 describe("DS-27 self-update modal / guard logic", () => {
   const exeRelease = release([
     { name: "LUMINA.exe", browser_download_url: "https://example.com/exe" },
