@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import type { EditorStore } from "../state/editorStore";
 import { ARTBOARD_PRESETS, formatPresetLabel } from "../core/presets";
 import { pxToUnitInput, unitToPx } from "../core/units";
-import { exportArtworkFile, importArtworkFile, openProjectFile, saveProject } from "../bridge/files";
+import { exportArtworkFile, exportFlattenedEpsFile, importArtworkFile, openProjectFile, saveProject } from "../bridge/files";
 import {
   baseNameOf,
   browserPickerAvailable,
@@ -16,7 +16,10 @@ import { UpdatesModal } from "./UpdatesModal";
 import { buildEmbeddedWorkspaceHtml, PANEL_ORDER, type PanelLayoutController } from "../state/panelLayout";
 import { RedoIcon, UndoIcon } from "./Icons";
 import { LuminaLogo } from "./LuminaLogo";
-import { FileNameDialog, type FileDialogMode } from "./FileNameDialog";
+import { FileNameDialog, type ExportDialogOptions, type FileDialogMode } from "./FileNameDialog";
+import { FlattenVectorsDialog } from "./FlattenVectorsDialog";
+import { analyzeEpsExport } from "../core/eps";
+import { countFlattenableVectors } from "../core/flattenVectors";
 import { stripKnownExtension, type ExportFormat, type SaveFormat } from "../core/filename";
 
 interface TopBarProps {
@@ -94,11 +97,17 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
   const isCustom = store.doc.artboard.presetId === "custom";
   const [customW, setCustomW] = useState(() => String(pxToUnitInput(store.doc.artboard.width, unit)));
   const [customH, setCustomH] = useState(() => String(pxToUnitInput(store.doc.artboard.height, unit)));
+  const [customDpi, setCustomDpi] = useState(() => String(store.doc.artboard.dpi || 100));
+  const [flattenOpen, setFlattenOpen] = useState(false);
 
   useEffect(() => {
     setCustomW(String(pxToUnitInput(store.doc.artboard.width, unit)));
     setCustomH(String(pxToUnitInput(store.doc.artboard.height, unit)));
   }, [store.doc.artboard.width, store.doc.artboard.height, unit]);
+
+  useEffect(() => {
+    setCustomDpi(String(store.doc.artboard.dpi || 100));
+  }, [store.doc.artboard.dpi, store.doc.artboard.presetId]);
 
   const handleApplyCustom = () => {
     const wVal = Number(customW);
@@ -106,7 +115,8 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
     if (!Number.isFinite(wVal) || !Number.isFinite(hVal) || wVal <= 0 || hVal <= 0) return;
     const wPx = unitToPx(wVal, unit);
     const hPx = unitToPx(hVal, unit);
-    store.setCustomArtboardSize(wPx, hPx);
+    const dpiVal = Number(customDpi);
+    store.setCustomArtboardSize(wPx, hPx, Number.isFinite(dpiVal) && dpiVal > 0 ? dpiVal : 100);
     onFitView?.(wPx, hPx);
   };
 
@@ -227,13 +237,20 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
     }
   };
 
-  const handleExport = async (chosenName: string, format: ExportFormat = "pdf") => {
+  const handleExport = async (
+    chosenName: string,
+    format: ExportFormat = "pdf",
+    options?: ExportDialogOptions
+  ) => {
     setFileDialog(null);
     const clean = stripKnownExtension(chosenName).trim() || store.doc.name;
     const docToExport = clean !== store.doc.name ? { ...store.doc, name: clean } : store.doc;
     if (clean !== store.doc.name) store.setDocumentName(clean);
     try {
-      const res = await exportArtworkFile(docToExport, clean, format);
+      const res =
+        format === "eps" && options?.flattenEps
+          ? await exportFlattenedEpsFile(docToExport, clean, options.epsDpi ?? 150)
+          : await exportArtworkFile(docToExport, clean, format);
       if (res.exported) {
         store.setStatusMessage(
           res.detail
@@ -427,6 +444,18 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
                 <span>Export Artwork…</span>
                 <span className="menu-shortcut">PNG/DXF/PDF</span>
               </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="window-menu-item"
+                onClick={() => {
+                  setOpenMenu(null);
+                  setFlattenOpen(true);
+                }}
+              >
+                <span className="window-check" />
+                <span>Flatten Vectors to Bitmap…</span>
+              </button>
               <div className="window-menu-sep" />
               <button
                 type="button"
@@ -512,17 +541,19 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
                 <span className="window-check">{store.snapToGrid ? "✓" : ""}</span>
                 <span>Snap to Grid</span>
               </button>
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={store.outlineView}
-                className="window-menu-item"
-                onClick={() => store.setOutlineView(!store.outlineView)}
-              >
-                <span className="window-check">{store.outlineView ? "✓" : ""}</span>
-                <span>Outline View</span>
-                <span className="menu-shortcut">Ctrl+Y</span>
-              </button>
+              {store.studioMode === "vector" && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={store.outlineView}
+                  className="window-menu-item"
+                  onClick={() => store.setOutlineView(!store.outlineView)}
+                >
+                  <span className="window-check">{store.outlineView ? "✓" : ""}</span>
+                  <span>Outline View</span>
+                  <span className="menu-shortcut">Ctrl+Y</span>
+                </button>
+              )}
               <div className="window-menu-sep" />
               <div className="window-menu-section-label">Touch & Stylus</div>
               <button
@@ -571,7 +602,11 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
           {openMenu === "window" && (
             <div className="window-dropdown" role="menu" aria-label="Workspace panels and presets">
               <div className="window-menu-section-label">Panels</div>
-              {PANEL_ORDER.map((id) => {
+              {PANEL_ORDER.filter(
+                (id) =>
+                  store.studioMode !== "bitmap" ||
+                  (id !== "pathfinder" && id !== "gradient" && id !== "typography")
+              ).map((id) => {
                 const s = panelLayout.panels[id];
                 return (
                   <button
@@ -797,7 +832,8 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
         </button>
       </div>
 
-      {(store.activeTool === "directSelect" || store.activeTool === "anchorPoint") &&
+      {store.studioMode === "vector" &&
+        (store.activeTool === "directSelect" || store.activeTool === "anchorPoint") &&
         store.selectedAnchors.length > 0 && (
           <button
             type="button"
@@ -889,6 +925,22 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
               />
             </label>
             <span className="custom-dim-unit">{unit}</span>
+            <label className="custom-dim-field custom-dpi-field">
+              <span>DPI</span>
+              <input
+                type="number"
+                min={36}
+                max={600}
+                step={1}
+                value={customDpi}
+                aria-label="Custom artboard DPI"
+                title="Custom artboard resolution (36–600 DPI). Remembered for next time."
+                onChange={(e) => setCustomDpi(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleApplyCustom();
+                }}
+              />
+            </label>
             <button
               type="button"
               className="top-btn accent custom-apply-btn"
@@ -906,19 +958,31 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
           onSaveBeforeUpdate={saveBeforeUpdate}
         />
       )}
+      {flattenOpen && (
+        <FlattenVectorsDialog
+          artboard={store.doc.artboard}
+          vectorCount={countFlattenableVectors(store.doc)}
+          onCancel={() => setFlattenOpen(false)}
+          onFlatten={(options) => {
+            setFlattenOpen(false);
+            store.flattenVectorsToBitmap(options);
+          }}
+        />
+      )}
       {fileDialog && (
         <FileNameDialog
           mode={fileDialog}
           initialName={store.doc.name}
           artboard={store.doc.artboard}
+          epsAnalysis={fileDialog === "export" ? analyzeEpsExport(store.doc) : undefined}
           onCancel={() => setFileDialog(null)}
-          onConfirm={(name, format) => {
+          onConfirm={(name, format, options) => {
             if (fileDialog === "save") {
               const saveAs = saveAsPendingRef.current;
               saveAsPendingRef.current = false;
               void handleSave(name, format as SaveFormat, saveAs);
             }
-            else void handleExport(name, format as ExportFormat);
+            else void handleExport(name, format as ExportFormat, options);
           }}
         />
       )}

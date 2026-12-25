@@ -3868,3 +3868,174 @@ body,
   letter-spacing: 0.02em;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
 }
+
+
+/* Custom artboard DPI + flatten dialogs (v0.2.4) */
+.custom-dpi-field input {
+  width: 48px;
+}
+.flatten-dialog {
+  max-width: 420px;
+}
+.flatten-dialog-text {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.flatten-radio-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.flatten-radio {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.eps-flatten-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+.eps-warning-reasons {
+  margin: 0 0 10px 18px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* Bitmap Type inline editor + foreground swatch (v0.2.4) */
+.bitmap-type-editor {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 160px;
+}
+.bitmap-type-textarea {
+  min-width: 180px;
+  min-height: 2.2em;
+  padding: 2px 4px;
+  background: rgba(15, 23, 42, 0.08);
+  border: 1px dashed #2ef2d6;
+  border-radius: 4px;
+  outline: none;
+  resize: both;
+  line-height: 1.2;
+}
+.bitmap-type-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.bitmap-fg-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  vertical-align: -2px;
+}
+
+
+/* ── Proposal 7: Bitmap Mode Overhaul (History, Adjustments, Masks, Crop HUD) ── */
+.history-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.history-toolbar {
+  display: flex;
+  gap: 6px;
+}
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.history-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.history-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.history-row.current {
+  background: rgba(46, 242, 214, 0.14);
+  border-color: rgba(46, 242, 214, 0.45);
+  color: #e6fffb;
+  font-weight: 600;
+}
+.history-row.future {
+  opacity: 0.5;
+}
+.history-idx {
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  opacity: 0.65;
+  min-width: 18px;
+}
+.history-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bitmap-adjustments-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.bitmap-layer-ops-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.bitmap-mask-badge {
+  padding: 1px 5px !important;
+  font-size: 10px !important;
+  font-weight: 700;
+  min-width: 20px;
+}
+.bitmap-mask-badge.off {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.bitmap-crop-hud {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(46, 242, 214, 0.5);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: #f8fafc;
+  font-size: 12px;
+  z-index: 30;
+}

@@ -178,7 +178,7 @@ export const App: React.FC = () => {
       }
       if (mod && key === "y") {
         e.preventDefault();
-        store.toggleOutlineView();
+        if (store.studioMode === "vector") store.toggleOutlineView();
         return;
       }
       if (mod && key === "u") {
@@ -224,15 +224,18 @@ export const App: React.FC = () => {
       }
       if (mod && key === "g") {
         e.preventDefault();
+        if (store.studioMode === "bitmap") return;
         if (e.shiftKey) store.ungroupSelection();
         else store.groupSelection();
         return;
       }
       if (mod && key === "d") {
         e.preventDefault();
-        if (store.studioMode === "bitmap" && store.bitmapSelection?.bounds) {
-          store.clearBitmapSelection();
-          store.showBitmapHud("Deselected");
+        if (store.studioMode === "bitmap") {
+          if (store.bitmapSelection?.bounds) {
+            store.clearBitmapSelection();
+            store.showBitmapHud("Deselected");
+          }
           return;
         }
         store.transformAgain();
@@ -240,36 +243,43 @@ export const App: React.FC = () => {
       }
       if (mod && e.altKey && key === "a") {
         e.preventDefault();
+        if (store.studioMode === "bitmap") return;
         store.selectSimilar();
         return;
       }
       if (mod && key === "a") {
         e.preventDefault();
+        if (store.studioMode === "bitmap") return;
         store.selectAll();
         return;
       }
       if (mod && e.altKey && (key === "7" || e.code === "Digit7")) {
         e.preventDefault();
+        if (store.studioMode === "bitmap") return;
         store.releaseClippingMask();
         return;
       }
       if (mod && !e.altKey && !e.shiftKey && (key === "7" || e.code === "Digit7")) {
         e.preventDefault();
+        if (store.studioMode === "bitmap") return;
         store.makeClippingMask();
         return;
       }
       if (mod && e.altKey && (key === "8" || e.code === "Digit8")) {
         e.preventDefault();
+        if (store.studioMode === "bitmap") return;
         store.releaseCompoundPath();
         return;
       }
       if (mod && !e.altKey && !e.shiftKey && (key === "8" || e.code === "Digit8")) {
         e.preventDefault();
+        if (store.studioMode === "bitmap") return;
         store.makeCompoundPath();
         return;
       }
       if (mod && e.shiftKey && key === "o") {
         e.preventDefault();
+        if (store.studioMode === "bitmap") return;
         store.convertSelectedTextToOutlines();
         return;
       }
@@ -288,7 +298,24 @@ export const App: React.FC = () => {
           if (key === "w") { store.setActiveBitmapTool("bitmap-wand"); return; }
           if (key === "v") { store.setActiveBitmapTool("bitmap-move"); return; }
           if (key === "i") { store.setActiveBitmapTool("bitmap-eyedropper"); return; }
-          if (key === "x") { store.swapFillStroke(); return; }
+          if (key === "m" && !e.shiftKey) { store.setActiveBitmapTool("bitmap-marquee"); return; }
+          if (key === "c" && !e.shiftKey) { store.setActiveBitmapTool("bitmap-crop"); return; }
+          if (key === "s" && !e.shiftKey) { store.setActiveBitmapTool("bitmap-clone"); return; }
+          if (key === "j" && !e.shiftKey) { store.setActiveBitmapTool("bitmap-heal"); return; }
+          if (key === "r" && !e.shiftKey) { store.setActiveBitmapTool("bitmap-retouch"); return; }
+          if (key === "t" && !e.shiftKey) { store.setActiveBitmapTool("bitmap-type"); return; }
+          if (key === "x" && !e.shiftKey) { store.swapBitmapColors(); return; }
+          if (key === "d" && !e.shiftKey) { store.resetBitmapColors(); return; }
+          if (e.key === "Enter" && store.activeBitmapTool === "bitmap-crop" && store.bitmapCropRect) {
+            e.preventDefault();
+            void store.applyBitmapCrop();
+            return;
+          }
+          if (e.key === "Escape" && store.bitmapCropRect) {
+            e.preventDefault();
+            store.cancelBitmapCrop();
+            return;
+          }
 
           // [ / ] for adaptive Brush/Eraser size, Shift+[ / Shift+] for hardness (bare brackets, !mod)
           if (
@@ -352,12 +379,14 @@ export const App: React.FC = () => {
           }
 
           if (e.key === "Delete" || e.key === "Backspace") {
+            e.preventDefault();
             if (store.bitmapSelection?.bounds) {
-              e.preventDefault();
               store.clearSelectedBitmapPixels();
-              return;
             }
+            return;
           }
+          // Block all vector-only shortcuts (A, P, N, G, U, O, \, H, Arrow nudges, etc.) in Bitmap mode
+          return;
         }
         if (key === "v") store.setActiveTool("select");
         else if (key === "a") store.setActiveTool("directSelect");

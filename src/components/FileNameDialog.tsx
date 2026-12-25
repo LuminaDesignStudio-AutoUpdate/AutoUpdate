@@ -8,6 +8,15 @@ import {
   type SaveFormat
 } from "../core/filename";
 import { computePngExportSpec } from "../core/pngExport";
+import type { EpsExportAnalysis } from "../core/eps";
+import { FLATTEN_DPI_CHOICES } from "./FlattenVectorsDialog";
+
+export interface ExportDialogOptions {
+  /** EPS only: export a flattened raster EPS. */
+  flattenEps?: boolean;
+  /** EPS only: DPI used when flattening. */
+  epsDpi?: number;
+}
 
 export type FileDialogMode = "save" | "export";
 
@@ -17,7 +26,9 @@ interface FileNameDialogProps {
   artboard?: Artboard;
   onCancel: () => void;
   /** Called with the chosen (raw) file name and selected format. */
-  onConfirm: (name: string, format: SaveFormat | ExportFormat) => void;
+  onConfirm: (name: string, format: SaveFormat | ExportFormat, options?: ExportDialogOptions) => void;
+  /** EPS pre-export analysis of the current document (drives the flatten warning). */
+  epsAnalysis?: EpsExportAnalysis;
 }
 
 const EXPORT_OPTIONS: { id: ExportFormat; label: string; hint: string }[] = [
@@ -34,12 +45,16 @@ export const FileNameDialog: React.FC<FileNameDialogProps> = ({
   initialName,
   artboard,
   onCancel,
-  onConfirm
+  onConfirm,
+  epsAnalysis
 }) => {
   const [name, setName] = useState(() => stripKnownExtension(initialName) || initialName);
   const [saveFormat, setSaveFormat] = useState<SaveFormat>("pdf");
   const [exportFormat, setExportFormat] = useState<ExportFormat>("pdf");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const [flattenEps, setFlattenEps] = useState(false);
+  const [epsDpi, setEpsDpi] = useState<number>(150);
+  const [epsWarningOpen, setEpsWarningOpen] = useState(false);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -63,10 +78,95 @@ export const FileNameDialog: React.FC<FileNameDialogProps> = ({
 
   const pngSpec =
     mode === "export" && exportFormat === "png" && artboard
-      ? computePngExportSpec(artboard, 300)
+      ? computePngExportSpec(artboard, artboard.dpi || 300)
       : null;
+  const isEpsExport = mode === "export" && exportFormat === "eps";
+  const epsSpec = isEpsExport && artboard ? computePngExportSpec(artboard, epsDpi) : null;
 
-  const submit = () => onConfirm(name, activeFormat);
+  const submit = () => {
+    if (isEpsExport) {
+      if (!flattenEps && epsAnalysis?.shouldPromptFlatten) {
+        setEpsWarningOpen(true);
+        return;
+      }
+      onConfirm(name, "eps", { flattenEps, epsDpi });
+      return;
+    }
+    onConfirm(name, activeFormat);
+  };
+
+  if (epsWarningOpen) {
+    return (
+      <div
+        className="file-dialog-backdrop"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onCancel();
+        }}
+      >
+        <div
+          className="file-dialog flatten-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Flatten EPS export?"
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Escape") {
+              e.preventDefault();
+              onCancel();
+            }
+          }}
+        >
+          <div className="file-dialog-title">Flatten this EPS export?</div>
+          <p className="flatten-dialog-text">
+            A vector-only EPS may not carry everything in this document. Flattening writes one
+            high-quality JPEG image of the whole artboard, which print shops and cutters open reliably.
+          </p>
+          {epsAnalysis && epsAnalysis.reasons.length > 0 && (
+            <ul className="eps-warning-reasons">
+              {epsAnalysis.reasons.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          )}
+          <div className="file-dialog-format-group">
+            <span className="file-dialog-label">Flatten resolution</span>
+            <div className="file-dialog-formats" role="radiogroup" aria-label="EPS flatten resolution">
+              {FLATTEN_DPI_CHOICES.map((dpiChoice) => (
+                <button
+                  key={dpiChoice}
+                  type="button"
+                  role="radio"
+                  aria-checked={epsDpi === dpiChoice}
+                  className={`file-format-pill ${epsDpi === dpiChoice ? "active" : ""}`}
+                  onClick={() => setEpsDpi(dpiChoice)}
+                >
+                  {dpiChoice} DPI
+                </button>
+              ))}
+            </div>
+          </div>
+          {epsSpec && (
+            <div className="file-dialog-png-info">
+              Output: {epsSpec.widthPx} × {epsSpec.heightPx} px ({epsSpec.effectiveDpi} DPI
+              {epsSpec.capped ? " — reduced to fit the 8192 px / 48 MP canvas limit" : ""})
+            </div>
+          )}
+          <div className="file-dialog-actions">
+            <button type="button" className="top-btn" onClick={onCancel}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="top-btn accent"
+              onClick={() => onConfirm(name, "eps", { flattenEps: true, epsDpi })}
+            >
+              Flatten &amp; Export
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -153,6 +253,43 @@ export const FileNameDialog: React.FC<FileNameDialogProps> = ({
             </div>
           )}
         </div>
+
+        {isEpsExport && (
+          <div className="eps-flatten-options" data-testid="eps-flatten-options">
+            <label className="flatten-radio">
+              <input
+                type="checkbox"
+                checked={flattenEps}
+                onChange={(e) => setFlattenEps(e.target.checked)}
+              />
+              <span>Flatten to Raster (JPEG image inside EPS)</span>
+            </label>
+            {flattenEps && (
+              <>
+                <div className="file-dialog-formats" role="radiogroup" aria-label="EPS flatten DPI">
+                  {FLATTEN_DPI_CHOICES.map((dpiChoice) => (
+                    <button
+                      key={dpiChoice}
+                      type="button"
+                      role="radio"
+                      aria-checked={epsDpi === dpiChoice}
+                      className={`file-format-pill ${epsDpi === dpiChoice ? "active" : ""}`}
+                      onClick={() => setEpsDpi(dpiChoice)}
+                    >
+                      {dpiChoice} DPI
+                    </button>
+                  ))}
+                </div>
+                {epsSpec && (
+                  <div className="file-dialog-png-info">
+                    Output: {epsSpec.widthPx} × {epsSpec.heightPx} px ({epsSpec.effectiveDpi} DPI
+                    {epsSpec.capped ? " — reduced to fit the 8192 px / 48 MP canvas limit" : ""})
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
         {pngSpec && (
           <div className="file-dialog-png-info" data-testid="png-export-spec">

@@ -37,7 +37,11 @@ import { getTransformHandles } from "../core/hitTest";
 import type { SmartGuideLine } from "../core/smartGuides";
 import { buildAlignUnits, resolveKeyUnit, type AlignTarget } from "../core/align";
 import { formatUnit, PX_PER_INCH, PX_PER_MM } from "../core/units";
-import { getNotebookAffine, getNotebookCompositeCanvas } from "../core/bitmapEngine";
+import {
+  getNotebookAffine,
+  getNotebookCompositeCanvas,
+  shouldShowVectorSelectionHandles
+} from "../core/bitmapEngine";
 
 export type PenHoverAction =
   | { kind: "add"; pathId: string; segIndex: number; t: number; point: Vec2 }
@@ -118,6 +122,15 @@ export interface RenderOverlayState {
   studioMode?: StudioMode;
   /** Active Bitmap Notebook ID when in Bitmap mode. */
   activeBitmapNotebookId?: string | null;
+  /** Bitmap Move / Manipulate transform box (notebook pixel coords mapped to screen by the caller). */
+  bitmapTransformBox?: BitmapTransformBoxOverlay | null;
+}
+
+export interface BitmapTransformBoxOverlay {
+  /** Screen-space corners of the (possibly rotated/scaled) box: TL, TR, BR, BL. */
+  corners: [Vec2, Vec2, Vec2, Vec2];
+  /** Screen-space rotation handle position. */
+  rotateHandle: Vec2;
 }
 
 // Path2D cache keyed by the immutable VectorPath object reference. Unchanged paths
@@ -990,7 +1003,7 @@ export function renderViewport(
   }
 
   // Highlight selected path skeletons subtly
-  if (selectedPaths.length > 0) {
+  if (selectedPaths.length > 0 && shouldShowVectorSelectionHandles(overlay.studioMode)) {
     ctx.save();
     ctx.translate(viewport.panX, viewport.panY);
     ctx.scale(viewport.zoom, viewport.zoom);
@@ -1014,7 +1027,11 @@ export function renderViewport(
   }
 
   // Select Tool: Bounding box + 8 resize handles + rotation handle
-  if (overlay.activeTool === "select" && selectedPaths.length > 0) {
+  if (
+    overlay.activeTool === "select" &&
+    selectedPaths.length > 0 &&
+    shouldShowVectorSelectionHandles(overlay.studioMode)
+  ) {
     const bounds = getSelectionBounds(selectedPaths);
     if (bounds) {
       const tl = worldToScreen({ x: bounds.x, y: bounds.y }, viewport);
@@ -1105,7 +1122,8 @@ export function renderViewport(
 
   // Direct Select / Anchor Point tools: anchors & cubic Bezier control handles
   const anchorToolActive =
-    overlay.activeTool === "directSelect" || overlay.activeTool === "anchorPoint";
+    (overlay.activeTool === "directSelect" || overlay.activeTool === "anchorPoint") &&
+    shouldShowVectorSelectionHandles(overlay.studioMode);
   if (anchorToolActive) {
     const selAnchors = anchorSelectionSet(overlay.selectedAnchors);
     if (overlay.marqueeAnchors) {
@@ -1924,5 +1942,50 @@ export function renderViewport(
     ctx.restore();
   }
 
+  // Bitmap Move / Manipulate transform box + 8 resize handles + rotation handle
+  if (overlay.bitmapTransformBox && overlay.studioMode === "bitmap") {
+    drawBitmapTransformBox(ctx, overlay.bitmapTransformBox);
+  }
+
+  ctx.restore();
+}
+
+function drawBitmapTransformBox(ctx: CanvasRenderingContext2D, box: BitmapTransformBoxOverlay): void {
+  const [tl, tr, br, bl] = box.corners;
+  const mid = (a: Vec2, b: Vec2): Vec2 => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const topMid = mid(tl, tr);
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = "#2ef2d6";
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.moveTo(tl.x, tl.y);
+  ctx.lineTo(tr.x, tr.y);
+  ctx.lineTo(br.x, br.y);
+  ctx.lineTo(bl.x, bl.y);
+  ctx.closePath();
+  ctx.stroke();
+
+  // Rotation stem + knob
+  ctx.beginPath();
+  ctx.moveTo(topMid.x, topMid.y);
+  ctx.lineTo(box.rotateHandle.x, box.rotateHandle.y);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(box.rotateHandle.x, box.rotateHandle.y, 5, 0, Math.PI * 2);
+  ctx.fillStyle = "#0f172a";
+  ctx.fill();
+  ctx.strokeStyle = "#2ef2d6";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  const handles = [tl, topMid, tr, mid(tr, br), br, mid(br, bl), bl, mid(bl, tl)];
+  for (const pt of handles) {
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#0d9488";
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(pt.x - 4, pt.y - 4, 8, 8);
+    ctx.strokeRect(pt.x - 4, pt.y - 4, 8, 8);
+  }
   ctx.restore();
 }

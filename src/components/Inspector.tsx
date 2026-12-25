@@ -66,6 +66,20 @@ import {
 import { initTauriFontFolder, linkBrowserFontsFolder } from "../bridge/fonts";
 import { ColorPicker } from "./ColorPicker";
 import { LayersPanel } from "./LayersPanel";
+import { HistoryPanel } from "./HistoryPanel";
+import {
+  applyBitmapAdjustmentsToRgba,
+  DEFAULT_BITMAP_ADJUSTMENTS,
+  isNeutralAdjustments,
+  type BitmapAdjustmentParams
+} from "../core/bitmapAdjustments";
+import {
+  getActiveLayer,
+  getActivePage,
+  invalidateNotebookComposite,
+  loadLayerToCanvas,
+  setLiveBitmapLayerOverride
+} from "../core/bitmapEngine";
 import { DockablePanel } from "./DockablePanel";
 import { PathfinderPanel } from "./PathfinderPanel";
 import { AlignPanel } from "./AlignPanel";
@@ -111,6 +125,61 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
   const [swatchDraftHex, setSwatchDraftHex] = useState("#2ef2d6");
   const [swatchDraftName, setSwatchDraftName] = useState("");
   const [swatchDraftKind, setSwatchDraftKind] = useState<"solid" | "gradient">("solid");
+  const [adjOpen, setAdjOpen] = useState(false);
+  const [adjParams, setAdjParams] = useState<BitmapAdjustmentParams>(DEFAULT_BITMAP_ADJUSTMENTS);
+  const adjBaseRef = useRef<{ key: string; width: number; height: number; data: Uint8ClampedArray } | null>(null);
+
+  // Live non-destructive adjustment preview on the active bitmap layer
+  useEffect(() => {
+    const nb = store.activeBitmapNotebook;
+    if (store.studioMode !== "bitmap" || !nb || !adjOpen || isNeutralAdjustments(adjParams)) {
+      if (adjBaseRef.current) {
+        adjBaseRef.current = null;
+        setLiveBitmapLayerOverride(null);
+        invalidateNotebookComposite(nb?.id);
+      }
+      return;
+    }
+    const page = getActivePage(nb);
+    const layer = getActiveLayer(nb);
+    const key = `${nb.id}|${page.id}|${layer.id}|${layer.imageDataUrl.length}|${layer.imageDataUrl.slice(-16)}`;
+    let cancelled = false;
+
+    const renderPreview = (base: { width: number; height: number; data: Uint8ClampedArray }) => {
+      if (cancelled) return;
+      const out = applyBitmapAdjustmentsToRgba(base.data, base.width, base.height, adjParams, store.bitmapSelection);
+      const canvas = document.createElement("canvas");
+      canvas.width = base.width;
+      canvas.height = base.height;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(out), base.width, base.height), 0, 0);
+        setLiveBitmapLayerOverride({
+          notebookId: nb.id,
+          pageId: page.id,
+          layerId: layer.id,
+          canvas
+        });
+      }
+    };
+
+    if (adjBaseRef.current && adjBaseRef.current.key === key) {
+      renderPreview(adjBaseRef.current);
+    } else {
+      void loadLayerToCanvas(nb, layer).then((c) => {
+        if (cancelled) return;
+        const ctx = c.getContext("2d");
+        if (!ctx) return;
+        const img = ctx.getImageData(0, 0, c.width, c.height);
+        const base = { key, width: c.width, height: c.height, data: new Uint8ClampedArray(img.data) };
+        adjBaseRef.current = base;
+        renderPreview(base);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [store.studioMode, store.activeBitmapNotebook, store.bitmapSelection, adjOpen, adjParams]);
 
   const activeGradient: FillGradient | null =
     selectedPaths.find((p) => p.fillGradient && p.fillGradient.stops.length > 0)?.fillGradient ?? null;
@@ -148,7 +217,7 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
     let active = true;
     void initTauriFontFolder(({ dir, count }) => {
       if (!active) return;
-      setLinkedFolderLabel(`${count} in Fonts`);
+      setLinkedFolderLabel(`${count} in ${dir}`);
       setFontVersion((v) => v + 1);
       store.setStatusMessage(`Watching Fonts folder (${count} font${count === 1 ? "" : "s"}): ${dir}`);
     })
@@ -219,11 +288,17 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
   const handleLinkFontsFolder = async () => {
     try {
       const res = await linkBrowserFontsFolder();
-      if (!res) return;
+      if (!res || res.cancelled) {
+        // Cancelled: keep the currently linked folder and its label untouched.
+        store.setStatusMessage("Font folder selection cancelled — linked folder unchanged");
+        return;
+      }
       setLinkedFolderLabel(`${res.count} in ${res.folderName}`);
       setFontVersion((v) => v + 1);
       store.setStatusMessage(
-        `Linked Fonts folder "${res.folderName}" — indexed ${res.count} font${res.count === 1 ? "" : "s"} (lazy-loaded on demand)`
+        res.count === 0
+          ? `Linked ${res.folderName} — no .ttf or .otf fonts found yet`
+          : `Linked ${res.folderName} (${res.count} font${res.count === 1 ? "" : "s"} loaded)`
       );
     } catch (err) {
       store.setStatusMessage(
@@ -563,8 +638,96 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
               {store.activeBitmapTool === "bitmap-move" && (
                 <div className="bitmap-tool-hint">
                   {store.bitmapSelection?.bounds
-                    ? "Drag to lift and move only the selected pixels without flattening other layers."
-                    : "Drag on the canvas to move pixels on the active raster layer."}
+                    ? "Drag inside to move the selected pixels. Drag corner/edge handles to resize (Shift keeps proportions) or the top handle to rotate (Shift snaps to 15°)."
+                    : "Drag inside to move the active layer's pixels. Drag corner/edge handles to resize (Shift keeps proportions) or the top handle to rotate (Shift snaps to 15°)."}
+                </div>
+              )}
+
+              {store.activeBitmapTool === "bitmap-type" && (
+                <div className="bitmap-subsection" data-testid="bitmap-type-controls">
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Bitmap Type</span>
+                  </div>
+                  <label className="num-field">
+                    <span>Font</span>
+                    <select
+                      value={store.bitmapTypeSettings.fontFamily}
+                      aria-label="Bitmap text font family"
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        store.updateBitmapTypeSettings({ fontFamily: id });
+                        void ensureFontLoaded(id).then(() => setFontVersion((v) => v + 1));
+                      }}
+                    >
+                      {fontOptions.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="num-field">
+                    <span>Size (pt)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      step={1}
+                      value={store.bitmapTypeSettings.fontSize}
+                      aria-label="Bitmap text font size"
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v > 0) store.updateBitmapTypeSettings({ fontSize: v });
+                      }}
+                    />
+                  </label>
+                  <div className="bitmap-pill-row">
+                    <button
+                      type="button"
+                      className={`bitmap-pill-btn ${store.bitmapTypeSettings.fontWeight === "bold" ? "active" : ""}`}
+                      aria-pressed={store.bitmapTypeSettings.fontWeight === "bold"}
+                      onClick={() =>
+                        store.updateBitmapTypeSettings({
+                          fontWeight: store.bitmapTypeSettings.fontWeight === "bold" ? "normal" : "bold"
+                        })
+                      }
+                    >
+                      <strong>B</strong>
+                    </button>
+                    <button
+                      type="button"
+                      className={`bitmap-pill-btn ${store.bitmapTypeSettings.fontStyle === "italic" ? "active" : ""}`}
+                      aria-pressed={store.bitmapTypeSettings.fontStyle === "italic"}
+                      onClick={() =>
+                        store.updateBitmapTypeSettings({
+                          fontStyle: store.bitmapTypeSettings.fontStyle === "italic" ? "normal" : "italic"
+                        })
+                      }
+                    >
+                      <em>I</em>
+                    </button>
+                    {(["left", "center", "right"] as const).map((al) => (
+                      <button
+                        key={al}
+                        type="button"
+                        className={`bitmap-pill-btn ${store.bitmapTypeSettings.align === al ? "active" : ""}`}
+                        aria-pressed={store.bitmapTypeSettings.align === al}
+                        aria-label={`Align ${al}`}
+                        onClick={() => store.updateBitmapTypeSettings({ align: al })}
+                      >
+                        {al === "left" ? "Left" : al === "center" ? "Center" : "Right"}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="bitmap-tool-hint">
+                    <span
+                      className="bitmap-fg-swatch"
+                      style={{ background: store.bitmapForegroundColor }}
+                      aria-hidden="true"
+                    />{" "}
+                    Text uses the Bitmap Foreground Color ({store.bitmapForegroundColor.toUpperCase()}). Click the
+                    notebook to type; Enter or Apply commits to a new layer, Esc cancels.
+                  </div>
                 </div>
               )}
 
@@ -574,7 +737,370 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
                 </div>
               )}
 
+              {store.activeBitmapTool === "bitmap-marquee" && (
+                <div className="bitmap-subsection" data-testid="bitmap-marquee-controls">
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Marquee Shape</span>
+                  </div>
+                  <div className="bitmap-pill-row">
+                    <button
+                      type="button"
+                      className={`bitmap-pill-btn ${store.bitmapMarquee.shape === "rect" ? "active" : ""}`}
+                      onClick={() => store.setBitmapMarquee((m) => ({ ...m, shape: "rect" }))}
+                    >
+                      Rectangle
+                    </button>
+                    <button
+                      type="button"
+                      className={`bitmap-pill-btn ${store.bitmapMarquee.shape === "ellipse" ? "active" : ""}`}
+                      onClick={() => store.setBitmapMarquee((m) => ({ ...m, shape: "ellipse" }))}
+                    >
+                      Ellipse
+                    </button>
+                  </div>
+                  <div className="bitmap-subhead" style={{ marginTop: 6 }}>
+                    <span className="prop-label">Feather</span>
+                    <span className="mono-val">{store.bitmapMarquee.feather} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="insp-slider"
+                    min={0}
+                    max={40}
+                    step={1}
+                    aria-label="Marquee feather radius"
+                    value={store.bitmapMarquee.feather}
+                    onChange={(e) =>
+                      store.setBitmapMarquee((m) => ({ ...m, feather: Number(e.target.value) }))
+                    }
+                  />
+                </div>
+              )}
+
+              {store.activeBitmapTool === "bitmap-crop" && (
+                <div className="bitmap-subsection" data-testid="bitmap-crop-controls">
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Crop Notebook</span>
+                    {store.bitmapCropRect && (
+                      <span className="mono-val">
+                        {Math.round(store.bitmapCropRect.width)}×{Math.round(store.bitmapCropRect.height)} px
+                      </span>
+                    )}
+                  </div>
+                  <div className="bitmap-tool-hint">
+                    Drag on the notebook to define the crop area. Crops all layers proportionally.
+                  </div>
+                  <div className="bitmap-pill-row" style={{ marginTop: 6 }}>
+                    <button
+                      type="button"
+                      className="bitmap-pill-btn active"
+                      disabled={!store.bitmapCropRect}
+                      onClick={() => void store.applyBitmapCrop()}
+                    >
+                      Apply Crop
+                    </button>
+                    <button
+                      type="button"
+                      className="bitmap-pill-btn"
+                      disabled={!store.bitmapCropRect}
+                      onClick={() => store.cancelBitmapCrop()}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(store.activeBitmapTool === "bitmap-clone" || store.activeBitmapTool === "bitmap-heal") && (
+                <div className="bitmap-subsection" data-testid="bitmap-clone-controls">
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">
+                      {store.activeBitmapTool === "bitmap-clone" ? "Clone Stamp" : "Healing Brush"}
+                    </span>
+                    <span className="mono-val">
+                      {store.bitmapCloneSource
+                        ? `Src ${Math.round(store.bitmapCloneSource.x)},${Math.round(store.bitmapCloneSource.y)}`
+                        : "Alt+Click source"}
+                    </span>
+                  </div>
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Size</span>
+                    <span className="mono-val">{store.bitmapClone.size} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="insp-slider"
+                    min={2}
+                    max={200}
+                    step={1}
+                    aria-label="Clone brush size"
+                    value={store.bitmapClone.size}
+                    onChange={(e) => store.setBitmapClone((c) => ({ ...c, size: Number(e.target.value) }))}
+                  />
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Hardness</span>
+                    <span className="mono-val">{Math.round(store.bitmapClone.hardness * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="insp-slider"
+                    min={5}
+                    max={100}
+                    step={1}
+                    aria-label="Clone brush hardness"
+                    value={Math.round(store.bitmapClone.hardness * 100)}
+                    onChange={(e) =>
+                      store.setBitmapClone((c) => ({ ...c, hardness: Number(e.target.value) / 100 }))
+                    }
+                  />
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Opacity</span>
+                    <span className="mono-val">{Math.round(store.bitmapClone.opacity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="insp-slider"
+                    min={5}
+                    max={100}
+                    step={1}
+                    aria-label="Clone brush opacity"
+                    value={Math.round(store.bitmapClone.opacity * 100)}
+                    onChange={(e) =>
+                      store.setBitmapClone((c) => ({ ...c, opacity: Number(e.target.value) / 100 }))
+                    }
+                  />
+                </div>
+              )}
+
+              {store.activeBitmapTool === "bitmap-retouch" && (
+                <div className="bitmap-subsection" data-testid="bitmap-retouch-controls">
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Retouch Mode</span>
+                  </div>
+                  <div className="bitmap-pill-row" style={{ flexWrap: "wrap" }}>
+                    {(["smudge", "blur", "sharpen", "dodge", "burn"] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`bitmap-pill-btn ${store.bitmapRetouch.mode === mode ? "active" : ""}`}
+                        onClick={() => store.setBitmapRetouch((r) => ({ ...r, mode }))}
+                      >
+                        {mode.charAt(0).toUpperCase() + mode.slice(1)}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="bitmap-subhead" style={{ marginTop: 6 }}>
+                    <span className="prop-label">Size</span>
+                    <span className="mono-val">{store.bitmapRetouch.size} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="insp-slider"
+                    min={2}
+                    max={150}
+                    step={1}
+                    aria-label="Retouch brush size"
+                    value={store.bitmapRetouch.size}
+                    onChange={(e) => store.setBitmapRetouch((r) => ({ ...r, size: Number(e.target.value) }))}
+                  />
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Hardness</span>
+                    <span className="mono-val">{Math.round(store.bitmapRetouch.hardness * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="insp-slider"
+                    min={5}
+                    max={100}
+                    step={1}
+                    aria-label="Retouch brush hardness"
+                    value={Math.round(store.bitmapRetouch.hardness * 100)}
+                    onChange={(e) =>
+                      store.setBitmapRetouch((r) => ({ ...r, hardness: Number(e.target.value) / 100 }))
+                    }
+                  />
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Strength</span>
+                    <span className="mono-val">{Math.round(store.bitmapRetouch.strength * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    className="insp-slider"
+                    min={5}
+                    max={100}
+                    step={1}
+                    aria-label="Retouch strength"
+                    value={Math.round(store.bitmapRetouch.strength * 100)}
+                    onChange={(e) =>
+                      store.setBitmapRetouch((r) => ({ ...r, strength: Number(e.target.value) / 100 }))
+                    }
+                  />
+                </div>
+              )}
+
+              {/* Color & Tone Adjustments */}
+              <div className="bitmap-subsection" data-testid="bitmap-adjustments-section">
+                <div className="bitmap-subhead">
+                  <span className="prop-label">Color &amp; Tone Adjustments</span>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => setAdjOpen((v) => !v)}
+                  >
+                    {adjOpen ? "Hide" : "Open"}
+                  </button>
+                </div>
+                {adjOpen && (
+                  <div className="bitmap-adjustments-body">
+                    <div className="bitmap-subhead">
+                      <span>Brightness</span>
+                      <span className="mono-val">{adjParams.brightness}</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={-100}
+                      max={100}
+                      step={1}
+                      value={adjParams.brightness}
+                      onChange={(e) => setAdjParams((p) => ({ ...p, brightness: Number(e.target.value) }))}
+                    />
+                    <div className="bitmap-subhead">
+                      <span>Contrast</span>
+                      <span className="mono-val">{adjParams.contrast}</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={-100}
+                      max={100}
+                      step={1}
+                      value={adjParams.contrast}
+                      onChange={(e) => setAdjParams((p) => ({ ...p, contrast: Number(e.target.value) }))}
+                    />
+                    <div className="bitmap-subhead">
+                      <span>Exposure (EV)</span>
+                      <span className="mono-val">{adjParams.exposure.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={-2}
+                      max={2}
+                      step={0.05}
+                      value={adjParams.exposure}
+                      onChange={(e) => setAdjParams((p) => ({ ...p, exposure: Number(e.target.value) }))}
+                    />
+                    <div className="bitmap-subhead">
+                      <span>Hue</span>
+                      <span className="mono-val">{adjParams.hue}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={-180}
+                      max={180}
+                      step={1}
+                      value={adjParams.hue}
+                      onChange={(e) => setAdjParams((p) => ({ ...p, hue: Number(e.target.value) }))}
+                    />
+                    <div className="bitmap-subhead">
+                      <span>Saturation</span>
+                      <span className="mono-val">{adjParams.saturation}</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={-100}
+                      max={100}
+                      step={1}
+                      value={adjParams.saturation}
+                      onChange={(e) => setAdjParams((p) => ({ ...p, saturation: Number(e.target.value) }))}
+                    />
+                    <div className="bitmap-subhead">
+                      <span>Lightness</span>
+                      <span className="mono-val">{adjParams.lightness}</span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={-100}
+                      max={100}
+                      step={1}
+                      value={adjParams.lightness}
+                      onChange={(e) => setAdjParams((p) => ({ ...p, lightness: Number(e.target.value) }))}
+                    />
+                    <div className="bitmap-subhead">
+                      <span>Levels: Black / Gamma / White</span>
+                      <span className="mono-val">
+                        {adjParams.levelsBlack}/{adjParams.levelsGamma.toFixed(2)}/{adjParams.levelsWhite}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={0}
+                      max={250}
+                      step={1}
+                      aria-label="Levels black point"
+                      value={adjParams.levelsBlack}
+                      onChange={(e) => setAdjParams((p) => ({ ...p, levelsBlack: Number(e.target.value) }))}
+                    />
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={0.2}
+                      max={3.0}
+                      step={0.05}
+                      aria-label="Levels gamma"
+                      value={adjParams.levelsGamma}
+                      onChange={(e) => setAdjParams((p) => ({ ...p, levelsGamma: Number(e.target.value) }))}
+                    />
+                    <input
+                      type="range"
+                      className="insp-slider"
+                      min={5}
+                      max={255}
+                      step={1}
+                      aria-label="Levels white point"
+                      value={adjParams.levelsWhite}
+                      onChange={(e) => setAdjParams((p) => ({ ...p, levelsWhite: Number(e.target.value) }))}
+                    />
+                    <div className="bitmap-pill-row" style={{ marginTop: 6 }}>
+                      <button
+                        type="button"
+                        className="bitmap-pill-btn active"
+                        disabled={isNeutralAdjustments(adjParams)}
+                        onClick={() => {
+                          const params = { ...adjParams };
+                          adjBaseRef.current = null;
+                          setLiveBitmapLayerOverride(null);
+                          setAdjParams(DEFAULT_BITMAP_ADJUSTMENTS);
+                          void store.applyBitmapAdjustments(params);
+                        }}
+                      >
+                        Apply
+                      </button>
+                      <button
+                        type="button"
+                        className="bitmap-pill-btn"
+                        disabled={isNeutralAdjustments(adjParams)}
+                        onClick={() => {
+                          adjBaseRef.current = null;
+                          setLiveBitmapLayerOverride(null);
+                          setAdjParams(DEFAULT_BITMAP_ADJUSTMENTS);
+                          invalidateNotebookComposite(store.activeBitmapNotebook?.id);
+                        }}
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {(store.bitmapSelection?.bounds ||
+                store.activeBitmapTool === "bitmap-marquee" ||
                 store.activeBitmapTool === "bitmap-lasso" ||
                 store.activeBitmapTool === "bitmap-wand") && (
                 <div className="bitmap-subsection">
@@ -644,6 +1170,8 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
             </div>
           )}
 
+          {store.studioMode === "vector" && (
+          <>
           {/* Fill & Stroke Target Pills */}
           <div className="prop-row">
             <button
@@ -944,6 +1472,8 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
           </div>
             </div>
           )}
+          </>
+          )}
 
         </div>
           )
@@ -953,24 +1483,36 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
           badge: "10 Ops",
           body: <PathfinderPanel store={store} />
         };
-      case "colors":
+      case "colors": {
+        const isBmp = store.studioMode === "bitmap";
         return {
-          badge: colorTargetLabel,
+          badge: isBmp ? "Foreground" : colorTargetLabel,
           body: (
             <div className="panel-body">
               <ColorPicker
-                color={store.activePickedColor}
-                targetLabel={colorTargetLabel}
-                eyedropperActive={store.activeTool === "eyedropper"}
-                onChange={(hex) => store.applySwatchColor(hex)}
-                onToggleEyedropper={() =>
-                  store.setActiveTool(store.activeTool === "eyedropper" ? "select" : "eyedropper")
+                color={isBmp ? store.bitmapForegroundColor : store.activePickedColor}
+                targetLabel={isBmp ? "Foreground" : colorTargetLabel}
+                eyedropperActive={
+                  isBmp ? store.activeBitmapTool === "bitmap-eyedropper" : store.activeTool === "eyedropper"
                 }
+                onChange={(hex) =>
+                  isBmp ? store.setBitmapForegroundColor(hex) : store.applySwatchColor(hex)
+                }
+                onToggleEyedropper={() => {
+                  if (isBmp) {
+                    store.setActiveBitmapTool(
+                      store.activeBitmapTool === "bitmap-eyedropper" ? "bitmap-brush" : "bitmap-eyedropper"
+                    );
+                  } else {
+                    store.setActiveTool(store.activeTool === "eyedropper" ? "select" : "eyedropper");
+                  }
+                }}
                 onSaveSwatch={(hex) => store.addCustomSwatch(hex)}
               />
             </div>
           )
         };
+      }
       case "align":
         return {
           body: <AlignPanel store={store} />
@@ -1197,6 +1739,7 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
                         onClick={() => {
                           setSelectedSwatchId(sw.id);
                           if (sw.gradient) store.applyFillGradient(sw.gradient);
+                          else if (store.studioMode === "bitmap") store.setBitmapForegroundColor(sw.hex);
                           else store.applySwatchColor(sw.hex);
                         }}
                       />
@@ -1389,7 +1932,7 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
               <button
                 type="button"
                 className="mini-btn font-folder-btn"
-                title="Link a local Fonts folder (.ttf/.otf scanned lazily on demand)"
+                title="Link a Fonts folder (.ttf/.otf scanned lazily on demand; remembered between sessions in the desktop app)"
                 onClick={() => void handleLinkFontsFolder()}
               >
                 Link Folder
@@ -1553,15 +2096,38 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
         };
       case "layers":
         return {
-          badge: store.doc.paths.length,
+          badge:
+            store.studioMode === "bitmap" && store.activeBitmapNotebook
+              ? getActivePage(store.activeBitmapNotebook).layers.length
+              : store.doc.paths.length,
           className: "layers-panel-host",
           body: <LayersPanel store={store} />
+        };
+      case "history":
+        return {
+          badge: store.historyEntries.length,
+          body: <HistoryPanel store={store} />
         };
     }
   };
 
-  const dockedGroups = panelLayout.groups.filter((g) => g.docked);
-  const floatingGroups = panelLayout.groups.filter((g) => !g.docked);
+  const VECTOR_ONLY_PANELS = new Set<PanelId>(["pathfinder", "gradient", "typography"]);
+  const filterGroupForMode = (g: PanelGroup): PanelGroup | null => {
+    if (store.studioMode !== "bitmap") return g;
+    const tabs = g.tabs.filter((t) => !VECTOR_ONLY_PANELS.has(t));
+    if (tabs.length === 0) return null;
+    const activeTab = tabs.includes(g.activeTab) ? g.activeTab : tabs[0];
+    return { ...g, tabs, activeTab };
+  };
+
+  const dockedGroups = panelLayout.groups
+    .filter((g) => g.docked)
+    .map(filterGroupForMode)
+    .filter((g): g is PanelGroup => g !== null);
+  const floatingGroups = panelLayout.groups
+    .filter((g) => !g.docked)
+    .map(filterGroupForMode)
+    .filter((g): g is PanelGroup => g !== null);
 
   const renderGroup = (group: PanelGroup) => {
     const { badge, className, body } = renderPanelContent(group.activeTab);

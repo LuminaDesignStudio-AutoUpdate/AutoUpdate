@@ -13,6 +13,7 @@ import { sortGradientStops } from "./gradient";
 import { uid } from "./math";
 import { convertTextToOutlines, getTextPixelSize } from "./textOutlines";
 import { PX_PER_INCH } from "./units";
+import { buildLayerTree } from "./layersTree";
 
 const PT_PER_INCH = 72;
 const PX_TO_PT = PT_PER_INCH / PX_PER_INCH;
@@ -929,4 +930,138 @@ export function importEpsBytes(bytes: Uint8Array, fileName?: string): EpsImportR
   };
 
   return { doc, paths };
+}
+
+// ===========================================================================
+// FLATTENED EPS EXPORT (PostScript Level 2, ASCII85 + DCT/JPEG image)
+// ===========================================================================
+
+export interface EpsExportAnalysis {
+  /** True when the user should be warned that a vector EPS may not carry everything. */
+  shouldPromptFlatten: boolean;
+  reasons: string[];
+  hasBitmapNotebooks: boolean;
+  /** Visible top-level Layers-panel entries (single objects and group folders). */
+  layerCount: number;
+}
+
+/**
+ * Inspect a document before EPS export. Vector EPS cannot embed Bitmap Notebook pixels,
+ * and multi-layer artwork is safer to deliver flattened for print shops / cutters.
+ */
+export function analyzeEpsExport(doc: DraftlineDocument): EpsExportAnalysis {
+  const reasons: string[] = [];
+  const hasBitmapNotebooks = doc.paths.some((p) => p.visible && p.kind === "bitmap-notebook");
+  if (hasBitmapNotebooks) {
+    reasons.push("Bitmap Notebook pixels cannot be embedded in a vector-only EPS.");
+  }
+
+  const visibleLayers = buildLayerTree(doc.paths, doc.groupNames).filter((node) =>
+    node.kind === "group" ? node.someVisible : node.path.visible
+  );
+  const layerCount = visibleLayers.length;
+  if (layerCount > 1) {
+    reasons.push(`The document has ${layerCount} visible layers.`);
+  }
+
+  const visible = doc.paths.filter((p) => p.visible);
+  if (visible.some((p) => p.mesh)) {
+    reasons.push("Gradient mesh fills are not supported by vector EPS.");
+  }
+  if (visible.some((p) => p.style.opacity < 0.999)) {
+    reasons.push("Object opacity / transparency is not supported by vector EPS.");
+  }
+  if (visible.some((p) => p.fillGradient && p.fillGradient.stops.length > 1)) {
+    reasons.push("Gradient fills are exported as a single flat color in vector EPS.");
+  }
+
+  return {
+    shouldPromptFlatten: hasBitmapNotebooks || layerCount > 1 || reasons.length > 0,
+    reasons,
+    hasBitmapNotebooks,
+    layerCount
+  };
+}
+
+const ASCII85_LINE = 76;
+
+/** Standard PostScript ASCII85 encoding (with 'z' for zero groups), '~>' EOD, wrapped lines. */
+export function encodeAscii85(bytes: Uint8Array): string {
+  let out = "";
+  const n = bytes.length;
+  for (let i = 0; i < n; i += 4) {
+    const remaining = n - i;
+    const count = Math.min(4, remaining);
+    let value = 0;
+    for (let k = 0; k < 4; k++) {
+      const b = k < count ? bytes[i + k] : 0;
+      value = value * 256 + b;
+    }
+    if (count === 4 && value === 0) {
+      out += "z";
+      continue;
+    }
+    const chars = new Array<number>(5);
+    let v = value;
+    for (let k = 4; k >= 0; k--) {
+      chars[k] = v % 85;
+      v = Math.floor(v / 85);
+    }
+    for (let k = 0; k < count + 1; k++) {
+      out += String.fromCharCode(chars[k] + 33);
+    }
+  }
+  out += "~>";
+
+  const lines: string[] = [];
+  for (let i = 0; i < out.length; i += ASCII85_LINE) {
+    lines.push(out.slice(i, i + ASCII85_LINE));
+  }
+  return lines.join("\n");
+}
+
+export interface FlattenedEpsRaster {
+  jpegBytes: Uint8Array;
+  widthPx: number;
+  heightPx: number;
+  dpi: number;
+}
+
+/** Write an EPSF-3.0 (LanguageLevel 2) file containing one flattened DeviceRGB JPEG image. */
+export function exportFlattenedEps(doc: DraftlineDocument, raster: FlattenedEpsRaster): string {
+  const wPt = Math.max(1, doc.artboard.width * PX_TO_PT);
+  const hPt = Math.max(1, doc.artboard.height * PX_TO_PT);
+  const title = (doc.name || "Untitled Artwork").replace(/[\r\n]+/g, " ");
+  const w = Math.max(1, Math.round(raster.widthPx));
+  const h = Math.max(1, Math.round(raster.heightPx));
+
+  const lines: string[] = [
+    "%!PS-Adobe-3.0 EPSF-3.0",
+    "%%Creator: LUMINA",
+    `%%Title: ${title}`,
+    `%%BoundingBox: 0 0 ${Math.ceil(wPt)} ${Math.ceil(hPt)}`,
+    `%%HiResBoundingBox: 0 0 ${fmt(wPt)} ${fmt(hPt)}`,
+    "%%LanguageLevel: 2",
+    `%%LUMINAFlattened: ${w} x ${h} px @ ${Math.round(raster.dpi)} DPI (JPEG)`,
+    "%%EndComments",
+    "gsave",
+    "/DeviceRGB setcolorspace",
+    `${fmt(wPt)} ${fmt(hPt)} scale`,
+    "/LuminaImageDict 8 dict def",
+    "LuminaImageDict begin",
+    "  /ImageType 1 def",
+    `  /Width ${w} def`,
+    `  /Height ${h} def`,
+    "  /BitsPerComponent 8 def",
+    "  /Decode [0 1 0 1 0 1] def",
+    `  /ImageMatrix [${w} 0 0 -${h} 0 ${h}] def`,
+    "  /DataSource currentfile /ASCII85Decode filter /DCTDecode filter def",
+    "end",
+    "LuminaImageDict image",
+    encodeAscii85(raster.jpegBytes),
+    "grestore",
+    "%%Trailer",
+    "%%EOF"
+  ];
+  return lines.join("\n") + "\n";
 }

@@ -106,17 +106,57 @@ const MagicWandIcon: React.FC = () => (
   </svg>
 );
 
+const MarqueeIcon: React.FC = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.2 1.6" aria-hidden="true">
+    <rect x="2.2" y="3" width="11.6" height="10" rx="1" />
+  </svg>
+);
+const CropIcon: React.FC = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4.5 1.5v10h10" />
+    <path d="M1.5 4.5h10v10" />
+  </svg>
+);
+const CloneStampIcon: React.FC = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="8" cy="4.2" r="2.2" />
+    <path d="M6.4 6.2 5.6 9.5h4.8L9.6 6.2" />
+    <rect x="2.5" y="9.5" width="11" height="2.8" rx="0.8" />
+    <line x1="3" y1="14" x2="13" y2="14" />
+  </svg>
+);
+const HealBrushIcon: React.FC = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="2.4" y="5.2" width="11.2" height="5.6" rx="2.6" transform="rotate(-35 8 8)" />
+    <circle cx="7.4" cy="7.4" r="0.7" fill="currentColor" />
+    <circle cx="9.2" cy="8.8" r="0.7" fill="currentColor" />
+  </svg>
+);
+const RetouchDropIcon: React.FC = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M8 2.2C8 2.2 3.5 7.5 3.5 10.3a4.5 4.5 0 0 0 9 0C12.5 7.5 8 2.2 8 2.2Z" />
+  </svg>
+);
+
 const BITMAP_TOOL_GROUPS: BitmapToolDef[][] = [
   [
-    { id: "bitmap-brush", label: "Brush Tool", shortcut: "B", tip: "Paint smooth strokes on active raster layer ([ / ] size, Alt to sample color)", icon: <BrushToolIcon /> },
-    { id: "bitmap-eraser", label: "Eraser Tool", shortcut: "E", tip: "Erase pixels on active raster layer ([ / ] size, stylus pressure supported)", icon: <EraserToolIcon /> },
-    { id: "bitmap-fill", label: "Fill Bucket", shortcut: "K", tip: "Contiguous flood fill with tolerance (clips to selection, Alt to sample)", icon: <FillBucketIcon /> }
-  ],
-  [
+    { id: "bitmap-move", label: "Move / Manipulate", shortcut: "V", tip: "Move, resize, or rotate selected pixels (or the active layer). Shift keeps aspect ratio / snaps rotation to 15°", icon: <SelectIcon /> },
+    { id: "bitmap-marquee", label: "Marquee Select", shortcut: "M", tip: "Rectangle or Ellipse pixel selection with Feather (Shift adds, Alt subtracts)", icon: <MarqueeIcon /> },
     { id: "bitmap-lasso", label: "Lasso Select", shortcut: "L", tip: "Freehand raster selection (Shift adds, Alt subtracts, Ctrl+D deselects)", icon: <LassoToolIcon /> },
     { id: "bitmap-wand", label: "Magic Wand", shortcut: "W", tip: "Select contiguous similar pixels (Shift adds, Alt subtracts)", icon: <MagicWandIcon /> },
-    { id: "bitmap-move", label: "Move / Lift", shortcut: "V", tip: "Move selected pixels (or whole active layer) without flattening", icon: <SelectIcon /> },
-    { id: "bitmap-eyedropper", label: "Eyedropper", shortcut: "I", tip: "Sample color with live loupe (or hold Alt with Brush / Fill)", icon: <EyedropperIcon /> }
+    { id: "bitmap-crop", label: "Crop Tool", shortcut: "C", tip: "Drag to crop all layers of the active Bitmap Notebook", icon: <CropIcon /> }
+  ],
+  [
+    { id: "bitmap-brush", label: "Brush Tool", shortcut: "B", tip: "Paint smooth strokes on active raster layer or layer mask ([ / ] size, Alt to sample)", icon: <BrushToolIcon /> },
+    { id: "bitmap-eraser", label: "Eraser Tool", shortcut: "E", tip: "Erase pixels on active raster layer ([ / ] size, stylus pressure supported)", icon: <EraserToolIcon /> },
+    { id: "bitmap-fill", label: "Fill Bucket", shortcut: "K", tip: "Contiguous flood fill with tolerance (clips to selection, Alt to sample)", icon: <FillBucketIcon /> },
+    { id: "bitmap-type", label: "Type Tool", shortcut: "T", tip: "Add rasterized text on a new layer (uses the bitmap foreground color)", icon: <TypeIcon /> }
+  ],
+  [
+    { id: "bitmap-clone", label: "Clone Stamp", shortcut: "S", tip: "Alt+Click to pick source point, then drag to copy pixels", icon: <CloneStampIcon /> },
+    { id: "bitmap-heal", label: "Healing Brush", shortcut: "J", tip: "Alt+Click to pick source, then drag to blend texture with local tone", icon: <HealBrushIcon /> },
+    { id: "bitmap-retouch", label: "Retouch (Smudge/Blur/Sharpen/Dodge/Burn)", shortcut: "R", tip: "Smudge, Blur, Sharpen, Dodge, or Burn pixels (choose mode in Properties)", icon: <RetouchDropIcon /> },
+    { id: "bitmap-eyedropper", label: "Eyedropper", shortcut: "I", tip: "Sample color with live loupe (or hold Alt with Brush / Fill) into the bitmap foreground color", icon: <EyedropperIcon /> }
   ]
 ];
 
@@ -189,7 +229,7 @@ const ToolRailImpl: React.FC<{ store: EditorStore }> = ({ store }) => {
       ref={railRef}
       className={`tool-rail tool-rail-${mode}`}
       data-mode={mode}
-      aria-label="Vector tools"
+      aria-label={store.studioMode === "bitmap" ? "Bitmap tools" : "Vector tools"}
     >
       <button
         type="button"
@@ -255,6 +295,52 @@ const ToolRailImpl: React.FC<{ store: EditorStore }> = ({ store }) => {
             ))}
       </div>
 
+      {store.studioMode === "bitmap" ? (
+      <div className="swatch-widget bitmap-color-widget" aria-label="Bitmap foreground and background colors">
+        <div className="swatch-pair-row">
+          <div className="swatch-tile-group">
+            <span className="swatch-micro-label">FG</span>
+            <button
+              type="button"
+              className="swatch-box fill-box focused"
+              title={`Foreground color: ${store.bitmapForegroundColor} — used by Brush, Fill, and Type`}
+              aria-label={`Bitmap foreground color: ${store.bitmapForegroundColor}`}
+              style={{ background: store.bitmapForegroundColor }}
+            />
+          </div>
+          <div className="swatch-tile-group">
+            <span className="swatch-micro-label">BG</span>
+            <button
+              type="button"
+              className="swatch-box stroke-box"
+              title={`Background color: ${store.bitmapBackgroundColor}`}
+              aria-label={`Bitmap background color: ${store.bitmapBackgroundColor}`}
+              style={{ background: store.bitmapBackgroundColor }}
+            />
+          </div>
+        </div>
+        <div className="swatch-action-row">
+          <button
+            type="button"
+            className="swatch-swap-btn"
+            title="Swap Foreground & Background (X)"
+            aria-label="Swap bitmap foreground and background"
+            onClick={() => store.swapBitmapColors()}
+          >
+            <SwapIcon />
+          </button>
+          <button
+            type="button"
+            className="swatch-none-btn"
+            title="Reset foreground/background colors (D)"
+            aria-label="Reset bitmap colors"
+            onClick={() => store.resetBitmapColors()}
+          >
+            Reset
+          </button>
+        </div>
+      </div>
+      ) : (
       <div className="swatch-widget" aria-label="Fill and Stroke controls">
         <div className="swatch-pair-row">
           <div className="swatch-tile-group">
@@ -313,6 +399,7 @@ const ToolRailImpl: React.FC<{ store: EditorStore }> = ({ store }) => {
           </button>
         </div>
       </div>
+      )}
       <div
         className={`tool-rail-resize-handle ${dragging ? "dragging" : ""}`}
         role="separator"

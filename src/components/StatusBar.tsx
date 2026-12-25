@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { EditorStore } from "../state/editorStore";
-import type { DisplayUnit, PointerDevice, ToolId, Vec2 } from "../types/document";
+import type { BitmapToolId, DisplayUnit, PointerDevice, ToolId, Vec2 } from "../types/document";
 import { liveChannel } from "../state/liveChannel";
 import { formatUnit } from "../core/units";
 
@@ -20,6 +20,22 @@ const TOOL_HINTS: Record<ToolId, string> = {
   eyedropper: "Click any object to copy its fill, stroke & weight • Hold Shift to sample a single color",
   artboard: "Drag handles to resize the artboard • Or drag on the canvas to draw a new size",
   hand: "Drag to pan the canvas • Scroll to zoom • Two-finger tap to Undo on touch screens"
+};
+
+const BITMAP_TOOL_HINTS: Record<BitmapToolId, string> = {
+  "bitmap-brush": "Drag to paint • [ / ] size, Shift+[ / ] hardness • Alt+Click samples color • X swaps FG/BG",
+  "bitmap-eraser": "Drag to erase pixels • [ / ] size, Shift+[ / ] hardness • 1–9 sets opacity",
+  "bitmap-fill": "Click to flood fill contiguous pixels • Adjust tolerance in Properties • Alt+Click samples color",
+  "bitmap-marquee": "Drag to select Rectangle or Ellipse • Shift adds, Alt subtracts • Adjust Feather in Properties",
+  "bitmap-lasso": "Drag freehand loop to select pixels • Shift adds, Alt subtracts • Ctrl+D deselects",
+  "bitmap-wand": "Click to select similar contiguous pixels • Shift adds, Alt subtracts • Adjust tolerance in Properties",
+  "bitmap-move": "Drag inside to move pixels • Corner/edge handles resize (Shift locks ratio) • Top handle rotates (Shift snaps 15°)",
+  "bitmap-crop": "Drag crop area on notebook • Click Apply Crop or Enter to crop all layers • Esc cancels",
+  "bitmap-clone": "Alt+Click to set clone source point • Drag to stamp pixels from source",
+  "bitmap-heal": "Alt+Click to set healing source • Drag to blend source texture with local tone",
+  "bitmap-retouch": "Drag to Smudge, Blur, Sharpen, Dodge, or Burn • Switch mode & strength in Properties",
+  "bitmap-eyedropper": "Hover for live color loupe • Click to sample into Bitmap Foreground Color",
+  "bitmap-type": "Click notebook to place rasterized text • Enter or Apply commits to a new layer • Esc cancels"
 };
 
 interface StatusBarProps {
@@ -122,14 +138,16 @@ const StatusBarImpl: React.FC<StatusBarProps> = ({ store, onZoomIn, onZoomOut, o
         {unit}
       </button>
 
-      {store.outlineView && (
+      {store.studioMode === "vector" && store.outlineView && (
         <span className="outline-badge" title="Outline wireframe mode active (Ctrl+Y)">
           Outline
         </span>
       )}
 
       <div className="status-hint" title={store.statusMessage}>
-        {TOOL_HINTS[store.activeTool]}
+        {store.studioMode === "bitmap"
+          ? BITMAP_TOOL_HINTS[store.activeBitmapTool]
+          : TOOL_HINTS[store.activeTool]}
       </div>
 
       <div className="status-right">

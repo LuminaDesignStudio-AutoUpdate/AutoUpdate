@@ -43,10 +43,40 @@ export type BitmapToolId =
   | "bitmap-brush"
   | "bitmap-eraser"
   | "bitmap-fill"
+  | "bitmap-marquee"
   | "bitmap-lasso"
   | "bitmap-wand"
   | "bitmap-move"
-  | "bitmap-eyedropper";
+  | "bitmap-crop"
+  | "bitmap-clone"
+  | "bitmap-heal"
+  | "bitmap-retouch"
+  | "bitmap-eyedropper"
+  | "bitmap-type";
+
+export type BitmapMarqueeShape = "rect" | "ellipse";
+
+export interface BitmapMarqueeSettings {
+  shape: BitmapMarqueeShape;
+  /** Feather blur radius in pixels (0..40). */
+  feather: number;
+}
+
+export type BitmapRetouchMode = "smudge" | "blur" | "sharpen" | "dodge" | "burn";
+
+export interface BitmapRetouchSettings {
+  mode: BitmapRetouchMode;
+  size: number;
+  hardness: number;
+  /** Strength 0.05..1.0 */
+  strength: number;
+}
+
+export interface BitmapCloneSettings {
+  size: number;
+  hardness: number;
+  opacity: number;
+}
 
 export type BitmapBrushPresetId =
   | "hard-round"
@@ -80,6 +110,10 @@ export interface BitmapLayer {
   blendMode: BitmapBlendMode;
   /** Base64 PNG data URL (or empty string for blank transparent layer). */
   imageDataUrl: string;
+  /** Optional non-destructive grayscale layer mask (white=reveal, black=hide). */
+  maskDataUrl?: string;
+  /** Whether the layer mask is active when maskDataUrl is present (defaults to true). */
+  maskEnabled?: boolean;
 }
 
 export interface BitmapPage {
@@ -361,3 +395,12 @@ export type LastTransform =
   | { kind: "move"; dx: number; dy: number; duplicate: boolean }
   | { kind: "scale"; sx: number; sy: number; duplicate: boolean }
   | { kind: "rotate"; angle: number; duplicate: boolean };
+
+/** Bitmap Type tool settings (rasterized text in Bitmap Studio). fontSize is in points. */
+export interface BitmapTypeSettings {
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: "normal" | "bold";
+  fontStyle: "normal" | "italic";
+  align: "left" | "center" | "right";
+}

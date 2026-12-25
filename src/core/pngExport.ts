@@ -77,3 +77,77 @@ export async function exportDocumentToPngBlob(
 
   return { blob, spec };
 }
+
+/**
+ * Render ONLY the visible vector artwork (paths, text, clipping masks — no Bitmap Notebooks)
+ * onto a transparent offscreen canvas at targetDpi, using the same sizing/caps as PNG export.
+ */
+export function renderVectorArtworkToCanvas(
+  doc: DraftlineDocument,
+  targetDpi = 100
+): { canvas: HTMLCanvasElement; spec: PngExportSpec } {
+  const spec = computePngExportSpec(doc.artboard, targetDpi);
+  const canvas = document.createElement("canvas");
+  canvas.width = spec.widthPx;
+  canvas.height = spec.heightPx;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Could not initialize 2D canvas context for flattening");
+  }
+  ctx.clearRect(0, 0, spec.widthPx, spec.heightPx);
+  const vectorOnly: DraftlineDocument = {
+    ...doc,
+    paths: doc.paths.filter((p) => p.kind !== "bitmap-notebook")
+  };
+  ctx.save();
+  ctx.scale(spec.scale, spec.scale);
+  renderDocumentArtwork(ctx, vectorOnly);
+  ctx.restore();
+  return { canvas, spec };
+}
+
+export interface FlattenedJpeg {
+  jpegBytes: Uint8Array;
+  widthPx: number;
+  heightPx: number;
+  /** Effective DPI actually rendered (may be lower than requested if the canvas cap applied). */
+  dpi: number;
+}
+
+/**
+ * Flatten the whole document (vector artwork + Bitmap Notebooks) onto an opaque background
+ * (the artboard background, or white) and encode it as JPEG for flattened EPS export.
+ */
+export async function flattenDocumentToJpeg(
+  doc: DraftlineDocument,
+  targetDpi = 150,
+  quality = 0.92
+): Promise<FlattenedJpeg> {
+  const spec = computePngExportSpec(doc.artboard, targetDpi);
+  const canvas = document.createElement("canvas");
+  canvas.width = spec.widthPx;
+  canvas.height = spec.heightPx;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Could not initialize 2D canvas context for EPS flattening");
+  }
+  const bg = doc.artboard.background;
+  ctx.save();
+  ctx.fillStyle = bg && bg !== "transparent" && bg !== "none" ? bg : "#ffffff";
+  ctx.fillRect(0, 0, spec.widthPx, spec.heightPx);
+  ctx.restore();
+  ctx.save();
+  ctx.scale(spec.scale, spec.scale);
+  renderDocumentArtwork(ctx, doc);
+  ctx.restore();
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error("JPEG encoding failed"))),
+      "image/jpeg",
+      quality
+    );
+  });
+  const jpegBytes = new Uint8Array(await blob.arrayBuffer());
+  return { jpegBytes, widthPx: spec.widthPx, heightPx: spec.heightPx, dpi: spec.effectiveDpi };
+}

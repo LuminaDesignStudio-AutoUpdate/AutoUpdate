@@ -8,7 +8,8 @@ export type PanelId =
   | "pathfinder"
   | "align"
   | "typography"
-  | "layers";
+  | "layers"
+  | "history";
 
 export const PANEL_ORDER: PanelId[] = [
   "properties",
@@ -18,7 +19,8 @@ export const PANEL_ORDER: PanelId[] = [
   "gradient",
   "swatches",
   "typography",
-  "layers"
+  "layers",
+  "history"
 ];
 
 export const PANEL_TITLES: Record<PanelId, string> = {
@@ -29,7 +31,8 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   gradient: "Gradient",
   swatches: "Swatches",
   typography: "Typography",
-  layers: "Layers"
+  layers: "Layers",
+  history: "History"
 };
 
 export const PANEL_MIN_SIZES: Record<PanelId, { width: number; height: number }> = {
@@ -40,7 +43,8 @@ export const PANEL_MIN_SIZES: Record<PanelId, { width: number; height: number }>
   gradient: { width: 268, height: 220 },
   swatches: { width: 268, height: 170 },
   typography: { width: 268, height: 210 },
-  layers: { width: 268, height: 190 }
+  layers: { width: 268, height: 190 },
+  history: { width: 268, height: 170 }
 };
 
 export const MIN_PANEL_WIDTH = 268;
@@ -100,7 +104,8 @@ const DEFAULT_COORDS: Record<PanelId, { x: number; y: number; collapsed: boolean
   gradient: { x: 658, y: 200, collapsed: true, z: 26 },
   swatches: { x: 374, y: 340, collapsed: false, z: 23 },
   typography: { x: 658, y: 64, collapsed: true, z: 24 },
-  layers: { x: 658, y: 340, collapsed: false, z: 25 }
+  layers: { x: 658, y: 340, collapsed: false, z: 25 },
+  history: { x: 658, y: 520, collapsed: false, z: 28 }
 };
 
 function isPanelId(v: unknown): v is PanelId {
@@ -143,7 +148,7 @@ export function createDefaultWorkspaceLayout(): WorkspaceLayout {
     },
     {
       id: "grp-pathfinder",
-      tabs: ["pathfinder", "align"],
+      tabs: ["pathfinder", "align", "history"],
       activeTab: "pathfinder",
       docked: true,
       collapsed: false,

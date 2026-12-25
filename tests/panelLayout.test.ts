@@ -16,7 +16,7 @@ describe("Workspace Panel Layout, Tabbed Groups & Minimum Sizes", () => {
     expect(def.groups[0].activeTab).toBe("properties");
     expect(def.groups[1].tabs).toEqual(["colors", "swatches", "gradient"]);
     expect(def.groups[1].activeTab).toBe("colors");
-    expect(def.groups[2].tabs).toEqual(["pathfinder", "align"]);
+    expect(def.groups[2].tabs).toEqual(["pathfinder", "align", "history"]);
     expect(def.groups[2].activeTab).toBe("pathfinder");
     for (const id of PANEL_ORDER) {
       const g = def.groups.find((gr) => gr.tabs.includes(id));

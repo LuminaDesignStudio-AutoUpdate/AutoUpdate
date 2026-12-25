@@ -151,6 +151,40 @@ const TARGETS: { id: AlignTarget; label: string; tip: string }[] = [
 ];
 
 export const AlignPanel: React.FC<{ store: EditorStore }> = ({ store }) => {
+  if (store.studioMode === "bitmap") {
+    const nb = store.activeBitmapNotebook;
+    const hasSel = Boolean(store.bitmapSelection?.bounds);
+    const disabled = !nb;
+    return (
+      <div className="panel-body align-panel" data-testid="align-panel">
+        <div className="pf-group-label">
+          {hasSel ? "Align Pixel Selection to Notebook" : "Align Active Layer to Notebook"}
+        </div>
+        <div className="align-grid align-grid-6">
+          {ALIGN_OPS.map((item) => (
+            <button
+              key={item.op}
+              type="button"
+              className="align-btn"
+              disabled={disabled}
+              title={disabled ? "Create or select a Bitmap Notebook first" : `${item.label} (to Notebook bounds)`}
+              aria-label={item.label}
+              data-align-op={item.op}
+              onClick={() => void store.alignActiveBitmapLayer(item.op)}
+            >
+              {item.icon}
+            </button>
+          ))}
+        </div>
+        <div className="hint-text panel-helper-hint">
+          {hasSel
+            ? "Aligns the active pixel selection inside the notebook."
+            : "Aligns the active layer's non-transparent pixels inside the notebook."}
+        </div>
+      </div>
+    );
+  }
+
   const count = store.alignUnitCount;
   const target = store.alignTarget;
   const alignDisabled = count === 0 || (target === "keyObject" && count < 2);

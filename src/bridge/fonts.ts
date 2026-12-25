@@ -7,6 +7,15 @@ export interface FolderFontEntry {
   path: string;
 }
 
+export interface LinkedFontsFolderResult {
+  folderName: string;
+  count: number;
+  /** Fonts indexed from the linked folder (.ttf/.otf), lazy-loaded on first use. */
+  fonts: FolderFontEntry[];
+  /** True when the user cancelled the folder picker; the linked folder is unchanged. */
+  cancelled?: boolean;
+}
+
 interface FsFileHandle {
   kind: "file";
   name: string;
@@ -43,9 +52,30 @@ function folderFontId(key: string): string {
   return "folder-" + key.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 }
 
+type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+
+/** Scan the active Tauri fonts folder (custom linked folder or default) and register lazily. */
+async function scanTauriFontsFolder(invoke: InvokeFn): Promise<LinkedFontsFolderResult> {
+  const dir = await invoke<string>("get_fonts_dir");
+  const entries = await invoke<FolderFontEntry[]>("list_folder_fonts");
+  clearLazyFonts();
+  for (const entry of entries) {
+    registerLazyFont({
+      id: folderFontId(entry.fileName),
+      label: entry.name || formatFontLabel(entry.fileName),
+      loader: async () => {
+        const bytes = await invoke<number[]>("read_font_file", { path: entry.path });
+        return Uint8Array.from(bytes).buffer;
+      }
+    });
+  }
+  return { folderName: dir, count: entries.length, fonts: entries };
+}
+
 /**
- * Scan Documents/Draftline/Fonts in the Tauri desktop app (filenames only, lazy byte loading)
- * and subscribe to live "fonts-folder-changed" events from the Rust notify watcher.
+ * Scan the active Fonts folder in the Tauri desktop app (the persisted custom folder from
+ * LUMINA-Data/fonts-folder.json, or Documents/Draftline/Fonts) — filenames only, lazy byte
+ * loading — and subscribe to live "fonts-folder-changed" events from the Rust notify watcher.
  */
 export async function initTauriFontFolder(
   onChanged: (info: { dir: string; count: number }) => void
@@ -55,22 +85,11 @@ export async function initTauriFontFolder(
   const { invoke } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
 
-  const dir = await invoke<string>("get_fonts_dir").catch(() => "Documents/Draftline/Fonts");
-
   const scan = async () => {
-    const entries = await invoke<FolderFontEntry[]>("list_folder_fonts");
-    clearLazyFonts();
-    for (const entry of entries) {
-      registerLazyFont({
-        id: folderFontId(entry.fileName),
-        label: entry.name || formatFontLabel(entry.fileName),
-        loader: async () => {
-          const bytes = await invoke<number[]>("read_font_file", { path: entry.path });
-          return Uint8Array.from(bytes).buffer;
-        }
-      });
-    }
-    onChanged({ dir, count: entries.length });
+    // Re-read the active folder each scan so a newly linked folder is reported correctly.
+    const dir = await invoke<string>("get_fonts_dir").catch(() => "Documents/Draftline/Fonts");
+    const res = await scanTauriFontsFolder(invoke as InvokeFn);
+    onChanged({ dir: res.folderName || dir, count: res.count });
   };
 
   await scan();
@@ -83,30 +102,23 @@ export async function initTauriFontFolder(
 }
 
 /**
- * Browser / standalone HTML fallback: prompt the user once per session via the File System
- * Access API to pick a local Fonts folder, then index .ttf/.otf handles lazily without
- * eagerly reading their bytes into RAM.
+ * Link a Fonts folder.
+ * - Tauri desktop app: opens the native Windows folder picker (pick_fonts_folder). The chosen
+ *   folder is persisted by Rust in LUMINA-Data/fonts-folder.json and watched for changes.
+ *   Cancelling returns { cancelled: true } with the current folder unchanged.
+ * - Browser / standalone HTML: prompt the user once per session via the File System
+ *   Access API to pick a local Fonts folder, then index .ttf/.otf handles lazily without
+ *   eagerly reading their bytes into RAM. Cancelling returns null.
  */
-export async function linkBrowserFontsFolder(): Promise<{
-  folderName: string;
-  count: number;
-} | null> {
+export async function linkBrowserFontsFolder(): Promise<LinkedFontsFolderResult | null> {
   if (isTauriRuntime()) {
     const { invoke } = await import("@tauri-apps/api/core");
-    const dir = await invoke<string>("get_fonts_dir");
-    const entries = await invoke<FolderFontEntry[]>("list_folder_fonts");
-    clearLazyFonts();
-    for (const entry of entries) {
-      registerLazyFont({
-        id: folderFontId(entry.fileName),
-        label: entry.name || formatFontLabel(entry.fileName),
-        loader: async () => {
-          const bytes = await invoke<number[]>("read_font_file", { path: entry.path });
-          return Uint8Array.from(bytes).buffer;
-        }
-      });
+    const picked = await invoke<string | null>("pick_fonts_folder");
+    const scanned = await scanTauriFontsFolder(invoke as InvokeFn);
+    if (picked === null || picked === undefined) {
+      return { ...scanned, cancelled: true };
     }
-    return { folderName: dir, count: entries.length };
+    return { ...scanned, folderName: picked };
   }
 
   if (typeof window === "undefined" || typeof window.showDirectoryPicker !== "function") {
@@ -132,6 +144,7 @@ export async function linkBrowserFontsFolder(): Promise<{
   found.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 
   clearLazyFonts();
+  const fonts: FolderFontEntry[] = [];
   for (const fileHandle of found) {
     registerLazyFont({
       id: folderFontId(fileHandle.name),
@@ -141,7 +154,12 @@ export async function linkBrowserFontsFolder(): Promise<{
         return file.arrayBuffer();
       }
     });
+    fonts.push({
+      name: formatFontLabel(fileHandle.name),
+      fileName: fileHandle.name,
+      path: fileHandle.name
+    });
   }
 
-  return { folderName: dirHandle.name, count: found.length };
+  return { folderName: dirHandle.name, count: found.length, fonts };
 }

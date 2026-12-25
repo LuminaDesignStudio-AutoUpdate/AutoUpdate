@@ -14,7 +14,8 @@ import {
   type SaveFormat
 } from "../core/filename";
 import { exportDocumentToPdf, importPdfBytes } from "../core/pdf";
-import { exportDocumentToEps, importEpsBytes } from "../core/eps";
+import { exportDocumentToEps, exportFlattenedEps, importEpsBytes } from "../core/eps";
+import { flattenDocumentToJpeg } from "../core/pngExport";
 import { parseSvgToPaths } from "../core/svgImport";
 import { createEmptyDocument } from "../core/presets";
 import {
@@ -428,7 +429,7 @@ export async function exportArtworkFile(
   }
 
   if (format === "png") {
-    const { blob, spec } = await exportDocumentToPngBlob(doc, 300);
+    const { blob, spec } = await exportDocumentToPngBlob(doc, doc.artboard.dpi || 300);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -445,6 +446,23 @@ export async function exportArtworkFile(
   }
 
   return exportSvgFile(doc, fileName);
+}
+
+/** Export a flattened (raster JPEG) EPS at the chosen DPI. */
+export async function exportFlattenedEpsFile(
+  doc: DraftlineDocument,
+  fileName: string | undefined,
+  dpi: number
+): Promise<{ exported: boolean; location: string; detail?: string }> {
+  const defaultName = exportFileName(fileName ?? doc.name, "eps");
+  const raster = await flattenDocumentToJpeg(doc, dpi, 0.92);
+  const eps = exportFlattenedEps(doc, raster);
+  triggerBrowserDownload(defaultName, eps, "application/postscript");
+  return {
+    exported: true,
+    location: defaultName,
+    detail: "flattened " + raster.widthPx + " × " + raster.heightPx + " px (" + raster.dpi + " DPI JPEG)"
+  };
 }
 
 export async function exportSvgFile(

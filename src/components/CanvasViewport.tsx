@@ -94,10 +94,17 @@ import {
 } from "../core/shapeBuilder";
 import { formatUnit } from "../core/units";
 import {
+  applyRetouchDab,
   combineSelectionMasks,
   compositeFloatingPixels,
+  createEllipseSelectionMask,
   createLassoSelectionMask,
   createMagicWandSelectionMask,
+  createRectSelectionMask,
+  featherSelectionMask,
+  loadLayerMaskToCanvas,
+  stampCloneDab,
+  stampHealDab,
   extractSelectedPixels,
   extractSelectionContourSegments,
   floodFillRgba,
@@ -114,8 +121,23 @@ import {
   subscribeBitmapCacheReady,
   translateLayerRgba,
   translateSelectionMask,
-  worldToNotebookPixel
+  worldToNotebookPixel,
+  applyAffineTransformToBitmap,
+  bitmapTextLayerName,
+  bitmapTextPixelSize,
+  computeLayerNonTransparentBounds,
+  computeBitmapResizeTransform,
+  computeRotationAngle,
+  IDENTITY_BITMAP_TRANSFORM,
+  notebookWorldWidth,
+  renderBitmapTextToLayer,
+  shouldShowBitmapTransformHandles,
+  transformBitmapPoint,
+  transformSelectionMask,
+  type BitmapAffineTransform,
+  type BitmapManipulateHandle
 } from "../core/bitmapEngine";
+import { getFontCssFamily } from "../core/textOutlines";
 import { computeMoveSnap, computeResizeSnap, snapPointToTargets, type SmartGuideLine } from "../core/smartGuides";
 import {
   createDefaultGradient,
@@ -311,6 +333,7 @@ type DragSession =
       lastPx: Vec2;
       lastPressure: number;
       erase: boolean;
+      isMask?: boolean;
     }
   | {
       kind: "bitmapMove";
@@ -330,12 +353,72 @@ type DragSession =
       lastDy: number;
     }
   | {
+      kind: "bitmapManipulate";
+      notebookId: string;
+      layerId: string;
+      handle: BitmapManipulateHandle;
+      bounds: Rect;
+      canvas: HTMLCanvasElement;
+      baseCanvas: HTMLCanvasElement;
+      floatingCanvas: HTMLCanvasElement;
+      remainingData: Uint8ClampedArray | null;
+      selectionMask: BitmapSelectionMask | null;
+      width: number;
+      height: number;
+      startPx: Vec2;
+      transform: BitmapAffineTransform;
+      moved: boolean;
+    }
+  | {
       kind: "bitmapLasso";
       notebookId: string;
       width: number;
       height: number;
       points: Vec2[];
       mode: "replace" | "add" | "subtract";
+    }
+  | {
+      kind: "bitmapMarquee";
+      notebookId: string;
+      width: number;
+      height: number;
+      startPx: Vec2;
+      currentPx: Vec2;
+      shape: "rect" | "ellipse";
+      feather: number;
+      mode: "replace" | "add" | "subtract";
+    }
+  | {
+      kind: "bitmapCrop";
+      notebookId: string;
+      width: number;
+      height: number;
+      startPx: Vec2;
+      currentPx: Vec2;
+    }
+  | {
+      kind: "bitmapClone";
+      notebookId: string;
+      pageId: string;
+      layerId: string;
+      mode: "clone" | "heal";
+      canvas: HTMLCanvasElement;
+      ctx: CanvasRenderingContext2D;
+      srcSnapshot: Uint8ClampedArray;
+      imgData: ImageData;
+      srcStart: Vec2;
+      dstStart: Vec2;
+      lastPx: Vec2;
+    }
+  | {
+      kind: "bitmapRetouch";
+      notebookId: string;
+      pageId: string;
+      layerId: string;
+      canvas: HTMLCanvasElement;
+      ctx: CanvasRenderingContext2D;
+      imgData: ImageData;
+      lastPx: Vec2;
     }
   | {
       kind: "bitmapSymmetryCenter";
@@ -402,7 +485,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     activeBitmapNotebook: store.activeBitmapNotebook,
     activeBitmapNotebookPath: store.activeBitmapNotebookPath,
     bitmapSymmetry: store.bitmapSymmetry,
-    bitmapSelection: store.bitmapSelection
+    bitmapSelection: store.bitmapSelection,
+    activeBitmapTool: store.activeBitmapTool,
+    bitmapCropRect: store.bitmapCropRect,
+    bitmapCloneSource: store.bitmapCloneSource
   });
   committedRef.current = {
     doc: store.doc,
@@ -428,7 +514,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     activeBitmapNotebook: store.activeBitmapNotebook,
     activeBitmapNotebookPath: store.activeBitmapNotebookPath,
     bitmapSymmetry: store.bitmapSymmetry,
-    bitmapSelection: store.bitmapSelection
+    bitmapSelection: store.bitmapSelection,
+    activeBitmapTool: store.activeBitmapTool,
+    bitmapCropRect: store.bitmapCropRect,
+    bitmapCloneSource: store.bitmapCloneSource
   };
 
   const sizeRef = useRef({ width: 0, height: 0, dpr: 1 });
@@ -539,10 +628,159 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     sampledAlpha: number;
   }>({ x: 0, y: 0, visible: false, sampledHex: "#000000", sampledAlpha: 0 });
   const antsOffsetRef = useRef(0);
+  // Bitmap Move / Manipulate: cached non-transparent bounds of the active layer.
+  const layerBoundsCacheRef = useRef<{ key: string; bounds: Rect | null } | null>(null);
+  const manipulatePreviewRef = useRef<{
+    bounds: Rect;
+    transform: BitmapAffineTransform;
+  } | null>(null);
+  // Bitmap Type tool inline editor.
+  const [bitmapTextEdit, setBitmapTextEdit] = useState<{
+    notebookId: string;
+    px: Vec2;
+    screen: Vec2;
+    value: string;
+  } | null>(null);
+  const bitmapTextEditRef = useRef(bitmapTextEdit);
+  bitmapTextEditRef.current = bitmapTextEdit;
+  const bitmapTextAreaRef = useRef<HTMLTextAreaElement | null>(null);
+  const commitBitmapTextRef = useRef<(() => void) | null>(null);
+
+  const cancelBitmapText = () => setBitmapTextEdit(null);
+
+  const commitBitmapText = () => {
+    const edit = bitmapTextEditRef.current;
+    if (!edit) return;
+    setBitmapTextEdit(null);
+    const s = storeRef.current;
+    const text = edit.value.replace(/\s+$/g, "");
+    if (!text.trim()) return;
+    const nb = s.doc.bitmapNotebooks?.[edit.notebookId];
+    const nbPath = s.doc.paths.find(
+      (p) => p.kind === "bitmap-notebook" && p.bitmapNotebookId === edit.notebookId
+    );
+    if (!nb || !nbPath) return;
+    const page = getActivePage(nb);
+    const layer = getActiveLayer(nb);
+    if (!page.visible || !layer.visible) {
+      // still allowed: text goes on a new layer
+    }
+    const ts = s.bitmapTypeSettings;
+    const fontSizePx = bitmapTextPixelSize(ts.fontSize, nb.pixelWidth, notebookWorldWidth(nbPath));
+    const canvas = renderBitmapTextToLayer(nb.pixelWidth, nb.pixelHeight, text, edit.px.x, edit.px.y, {
+      fontFamilyCss: getFontCssFamily(ts.fontFamily),
+      fontSizePx,
+      fontWeight: ts.fontWeight,
+      fontStyle: ts.fontStyle,
+      align: ts.align,
+      color: s.bitmapForegroundColor || "#111827"
+    });
+    const name = bitmapTextLayerName(text);
+    s.addBitmapLayerWithImage(nb.id, name, canvas.toDataURL("image/png"), `Added raster text layer "${name}"`);
+  };
+  commitBitmapTextRef.current = commitBitmapText;
   const cachedContourRef = useRef<{ mask: BitmapSelectionMask | null; segs: number[] }>({
     mask: null,
     segs: []
   });
+
+
+  /** Bounds used by Move / Manipulate: active pixel selection, else active layer's non-transparent pixels. */
+  type BitmapViewState = Pick<
+    EditorStore,
+    | "activeBitmapNotebook"
+    | "activeBitmapNotebookPath"
+    | "bitmapSelection"
+    | "studioMode"
+    | "activeBitmapTool"
+  >;
+
+  const getBitmapManipulateBounds = (s: BitmapViewState): Rect | null => {
+    const nb = s.activeBitmapNotebook;
+    if (!nb) return null;
+    const sel = s.bitmapSelection;
+    if (sel && sel.bounds && sel.width === nb.pixelWidth && sel.height === nb.pixelHeight) {
+      return sel.bounds;
+    }
+    const layer = getActiveLayer(nb);
+    const key = `${nb.id}|${layer.id}|${layer.imageDataUrl.length}|${layer.imageDataUrl.slice(-32)}`;
+    const cached = layerBoundsCacheRef.current;
+    if (cached && cached.key === key) return cached.bounds;
+    if (!layer.imageDataUrl) {
+      layerBoundsCacheRef.current = { key, bounds: null };
+      return null;
+    }
+    void loadLayerToCanvas(nb, layer).then((canvas) => {
+      layerBoundsCacheRef.current = { key, bounds: computeLayerNonTransparentBounds(canvas) };
+      scheduleDraw();
+    });
+    return null;
+  };
+
+  const bitmapPixelToScreen = (s: BitmapViewState, p: Vec2, vp: ViewportState): Vec2 => {
+    const nb = s.activeBitmapNotebook!;
+    const nbPath = s.activeBitmapNotebookPath!;
+    return worldToScreen(notebookPixelToWorld(nbPath, nb, p), vp);
+  };
+
+  const getBitmapTransformBoxScreen = (
+    s: BitmapViewState,
+    vp: ViewportState
+  ): { corners: [Vec2, Vec2, Vec2, Vec2]; rotateHandle: Vec2; pixelCorners: Vec2[] } | null => {
+    if (!shouldShowBitmapTransformHandles(s.studioMode, s.activeBitmapTool)) return null;
+    if (!s.activeBitmapNotebook || !s.activeBitmapNotebookPath) return null;
+    const preview = manipulatePreviewRef.current;
+    const bounds = preview ? preview.bounds : getBitmapManipulateBounds(s);
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null;
+    const t = preview ? preview.transform : IDENTITY_BITMAP_TRANSFORM;
+    const pts: Vec2[] = [
+      { x: bounds.x, y: bounds.y },
+      { x: bounds.x + bounds.width, y: bounds.y },
+      { x: bounds.x + bounds.width, y: bounds.y + bounds.height },
+      { x: bounds.x, y: bounds.y + bounds.height }
+    ].map((p) => transformBitmapPoint(p, t));
+    const topMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+    const center = { x: (pts[0].x + pts[2].x) / 2, y: (pts[0].y + pts[2].y) / 2 };
+    const topMidScreen = bitmapPixelToScreen(s, topMid, vp);
+    const centerScreen = bitmapPixelToScreen(s, center, vp);
+    let ox = topMidScreen.x - centerScreen.x;
+    let oy = topMidScreen.y - centerScreen.y;
+    const len = Math.hypot(ox, oy) || 1;
+    ox = (ox / len) * 26;
+    oy = (oy / len) * 26;
+    const corners = pts.map((p) => bitmapPixelToScreen(s, p, vp)) as [Vec2, Vec2, Vec2, Vec2];
+    return {
+      corners,
+      rotateHandle: { x: topMidScreen.x + ox, y: topMidScreen.y + oy },
+      pixelCorners: pts
+    };
+  };
+
+  const hitBitmapManipulateHandle = (
+    s: BitmapViewState,
+    screen: Vec2,
+    vp: ViewportState
+  ): BitmapManipulateHandle | null => {
+    const box = getBitmapTransformBoxScreen(s, vp);
+    if (!box) return null;
+    if (Math.hypot(screen.x - box.rotateHandle.x, screen.y - box.rotateHandle.y) <= 9) return "rotate";
+    const [tl, tr, br, bl] = box.corners;
+    const mid = (a: Vec2, b: Vec2): Vec2 => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const handles: [BitmapManipulateHandle, Vec2][] = [
+      ["nw", tl],
+      ["n", mid(tl, tr)],
+      ["ne", tr],
+      ["e", mid(tr, br)],
+      ["se", br],
+      ["s", mid(br, bl)],
+      ["sw", bl],
+      ["w", mid(bl, tl)]
+    ];
+    for (const [id, pt] of handles) {
+      if (Math.abs(screen.x - pt.x) <= 7 && Math.abs(screen.y - pt.y) <= 7) return id;
+    }
+    return null;
+  };
 
   // ---------------------------------------------------------------- drawing
   drawFnRef.current = () => {
@@ -600,7 +838,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         typeHoverPathId: c.activeTool === "type" ? typeHoverPathIdRef.current : null,
         inlineTextEdit: inlineEditRef.current,
         studioMode: c.studioMode,
-        activeBitmapNotebookId: c.activeBitmapNotebook?.id ?? null
+        activeBitmapNotebookId: c.activeBitmapNotebook?.id ?? null,
+        bitmapTransformBox: (() => {
+          const box = getBitmapTransformBoxScreen(c, liveViewportRef.current ?? c.viewport);
+          return box ? { corners: box.corners, rotateHandle: box.rotateHandle } : null;
+        })()
       }
     );
 
@@ -716,6 +958,109 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         ctx.stroke();
         ctx.restore();
       }
+
+      // Live Marquee selection preview (Rect / Ellipse)
+      if (activeDrag && activeDrag.kind === "bitmapMarquee" && activeDrag.notebookId === nb.id) {
+        const s0 = worldToScreen(notebookPixelToWorld(nbPath, nb, activeDrag.startPx), vp);
+        const s1 = worldToScreen(notebookPixelToWorld(nbPath, nb, activeDrag.currentPx), vp);
+        const rx = Math.min(s0.x, s1.x);
+        const ry = Math.min(s0.y, s1.y);
+        const rw = Math.abs(s1.x - s0.x);
+        const rh = Math.abs(s1.y - s0.y);
+        ctx.save();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = "#2ef2d6";
+        ctx.fillStyle = "rgba(46, 242, 214, 0.08)";
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        if (activeDrag.shape === "ellipse") {
+          ctx.ellipse(rx + rw / 2, ry + rh / 2, rw / 2, rh / 2, 0, 0, Math.PI * 2);
+        } else {
+          ctx.rect(rx, ry, rw, rh);
+        }
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Live Crop overlay (darkened outside crop + rule-of-thirds grid)
+      const cropRectPx: Rect | null =
+        activeDrag && activeDrag.kind === "bitmapCrop" && activeDrag.notebookId === nb.id
+          ? {
+              x: Math.max(0, Math.min(activeDrag.startPx.x, activeDrag.currentPx.x)),
+              y: Math.max(0, Math.min(activeDrag.startPx.y, activeDrag.currentPx.y)),
+              width: Math.abs(activeDrag.currentPx.x - activeDrag.startPx.x),
+              height: Math.abs(activeDrag.currentPx.y - activeDrag.startPx.y)
+            }
+          : c.activeBitmapTool === "bitmap-crop"
+            ? c.bitmapCropRect
+            : null;
+      if (cropRectPx && cropRectPx.width >= 1 && cropRectPx.height >= 1) {
+        const nbTL = worldToScreen(notebookPixelToWorld(nbPath, nb, { x: 0, y: 0 }), vp);
+        const nbBR = worldToScreen(notebookPixelToWorld(nbPath, nb, { x: nb.pixelWidth, y: nb.pixelHeight }), vp);
+        const cTL = worldToScreen(notebookPixelToWorld(nbPath, nb, { x: cropRectPx.x, y: cropRectPx.y }), vp);
+        const cBR = worldToScreen(
+          notebookPixelToWorld(nbPath, nb, {
+            x: cropRectPx.x + cropRectPx.width,
+            y: cropRectPx.y + cropRectPx.height
+          }),
+          vp
+        );
+        ctx.save();
+        ctx.fillStyle = "rgba(8, 12, 20, 0.58)";
+        ctx.beginPath();
+        ctx.rect(nbTL.x, nbTL.y, nbBR.x - nbTL.x, nbBR.y - nbTL.y);
+        ctx.rect(cTL.x, cTL.y, cBR.x - cTL.x, cBR.y - cTL.y);
+        ctx.fill("evenodd");
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(cTL.x, cTL.y, cBR.x - cTL.x, cBR.y - cTL.y);
+        // Rule of thirds lines
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+        ctx.lineWidth = 1;
+        const cw = cBR.x - cTL.x;
+        const ch = cBR.y - cTL.y;
+        ctx.beginPath();
+        ctx.moveTo(cTL.x + cw / 3, cTL.y);
+        ctx.lineTo(cTL.x + cw / 3, cBR.y);
+        ctx.moveTo(cTL.x + (cw * 2) / 3, cTL.y);
+        ctx.lineTo(cTL.x + (cw * 2) / 3, cBR.y);
+        ctx.moveTo(cTL.x, cTL.y + ch / 3);
+        ctx.lineTo(cBR.x, cTL.y + ch / 3);
+        ctx.moveTo(cTL.x, cTL.y + (ch * 2) / 3);
+        ctx.lineTo(cBR.x, cTL.y + (ch * 2) / 3);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Clone / Heal source crosshair
+      if (
+        (c.activeBitmapTool === "bitmap-clone" || c.activeBitmapTool === "bitmap-heal") &&
+        c.bitmapCloneSource
+      ) {
+        const srcScr = worldToScreen(notebookPixelToWorld(nbPath, nb, c.bitmapCloneSource), vp);
+        ctx.save();
+        ctx.strokeStyle = "#0f172a";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(srcScr.x, srcScr.y, 7, 0, Math.PI * 2);
+        ctx.moveTo(srcScr.x - 11, srcScr.y);
+        ctx.lineTo(srcScr.x + 11, srcScr.y);
+        ctx.moveTo(srcScr.x, srcScr.y - 11);
+        ctx.lineTo(srcScr.x, srcScr.y + 11);
+        ctx.stroke();
+        ctx.strokeStyle = "#2ef2d6";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(srcScr.x, srcScr.y, 7, 0, Math.PI * 2);
+        ctx.moveTo(srcScr.x - 11, srcScr.y);
+        ctx.lineTo(srcScr.x + 11, srcScr.y);
+        ctx.moveTo(srcScr.x, srcScr.y - 11);
+        ctx.lineTo(srcScr.x, srcScr.y + 11);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       ctx.restore();
     }
   };
@@ -1984,7 +2329,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             const imgData = cctx.getImageData(0, 0, comp.width, comp.height);
             const sampled = samplePixelRgba(imgData.data, comp.width, comp.height, pxPt.x, pxPt.y);
             if (sampled.alpha > 0) {
-              s.applySwatchColor(sampled.hex);
+              s.setBitmapForegroundColor(sampled.hex);
               s.setStatusMessage(`Sampled ${sampled.hex.toUpperCase()} from notebook`);
               s.showBitmapHud(`Sampled ${sampled.hex.toUpperCase()}`);
             } else {
@@ -1992,6 +2337,42 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             }
           }
         }
+        return;
+      }
+
+      // Marquee Select (M)
+      if (s.activeBitmapTool === "bitmap-marquee") {
+        const mode: "replace" | "add" | "subtract" = e.shiftKey
+          ? "add"
+          : e.altKey
+            ? "subtract"
+            : "replace";
+        dragRef.current = {
+          kind: "bitmapMarquee",
+          notebookId: nb.id,
+          width: nb.pixelWidth,
+          height: nb.pixelHeight,
+          startPx: pxPt,
+          currentPx: pxPt,
+          shape: s.bitmapMarquee.shape,
+          feather: s.bitmapMarquee.feather,
+          mode
+        };
+        scheduleDraw();
+        return;
+      }
+
+      // Crop Tool (C)
+      if (s.activeBitmapTool === "bitmap-crop") {
+        dragRef.current = {
+          kind: "bitmapCrop",
+          notebookId: nb.id,
+          width: nb.pixelWidth,
+          height: nb.pixelHeight,
+          startPx: pxPt,
+          currentPx: pxPt
+        };
+        scheduleDraw();
         return;
       }
 
@@ -2054,7 +2435,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
 
       const pointerPressure = device === "pen" ? (e.pressure > 0 ? e.pressure : 0.5) : 1;
-      const activeColorHex = s.activeStyle.fill ?? s.activePickedColor ?? "#000000";
+      const activeColorHex = s.bitmapForegroundColor || "#111827";
 
       if (s.activeBitmapTool === "bitmap-fill") {
         void loadLayerToCanvas(nb, layer).then((workCanvas) => {
@@ -2080,7 +2461,102 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         return;
       }
 
+      // Bitmap Type (T): open inline text editor at the clicked notebook pixel.
+      if (s.activeBitmapTool === "bitmap-type") {
+        const inside =
+          pxPt.x >= 0 && pxPt.y >= 0 && pxPt.x <= nb.pixelWidth && pxPt.y <= nb.pixelHeight;
+        if (!inside) {
+          s.setStatusMessage("Click inside the active Bitmap Notebook to place text");
+          return;
+        }
+        const prev = bitmapTextEditRef.current;
+        if (prev && prev.value.trim().length > 0) {
+          commitBitmapTextRef.current?.();
+        }
+        setBitmapTextEdit({ notebookId: nb.id, px: pxPt, screen, value: "" });
+        requestAnimationFrame(() => bitmapTextAreaRef.current?.focus());
+        return;
+      }
+
       if (s.activeBitmapTool === "bitmap-move") {
+        const handle = hitBitmapManipulateHandle(s, screen, vp);
+        if (handle) {
+          if (!page.visible || !layer.visible) {
+            s.setStatusMessage("Active raster layer or page is hidden — unhide it to edit");
+            return;
+          }
+          if (layer.locked) {
+            s.setStatusMessage(`Layer "${layer.name}" is locked — unlock it in Layers to edit`);
+            return;
+          }
+          const bounds = getBitmapManipulateBounds(s);
+          if (bounds) {
+            const activeMask =
+              s.bitmapSelection &&
+              s.bitmapSelection.bounds &&
+              s.bitmapSelection.width === nb.pixelWidth &&
+              s.bitmapSelection.height === nb.pixelHeight
+                ? s.bitmapSelection
+                : null;
+            void loadLayerToCanvas(nb, layer).then((workCanvas) => {
+              const wctx = workCanvas.getContext("2d");
+              if (!wctx) return;
+              const imgData = wctx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+              const originalData = new Uint8ClampedArray(imgData.data);
+              let floatingCanvas = document.createElement("canvas");
+              floatingCanvas.width = workCanvas.width;
+              floatingCanvas.height = workCanvas.height;
+              floatingCanvas.getContext("2d")?.drawImage(workCanvas, 0, 0);
+              let remainingData: Uint8ClampedArray | null = null;
+              const baseCanvas = document.createElement("canvas");
+              baseCanvas.width = workCanvas.width;
+              baseCanvas.height = workCanvas.height;
+              if (activeMask) {
+                const lifted = extractSelectedPixels(originalData, workCanvas.width, workCanvas.height, activeMask);
+                floatingCanvas = document.createElement("canvas");
+                floatingCanvas.width = workCanvas.width;
+                floatingCanvas.height = workCanvas.height;
+                floatingCanvas.getContext("2d")?.putImageData(
+                  new ImageData(new Uint8ClampedArray(lifted.floating), workCanvas.width, workCanvas.height),
+                  0,
+                  0
+                );
+                remainingData = lifted.remaining;
+                baseCanvas.getContext("2d")?.putImageData(
+                  new ImageData(new Uint8ClampedArray(lifted.remaining), workCanvas.width, workCanvas.height),
+                  0,
+                  0
+                );
+              }
+              setLiveBitmapLayerOverride({
+                notebookId: nb.id,
+                pageId: page.id,
+                layerId: layer.id,
+                canvas: workCanvas
+              });
+              manipulatePreviewRef.current = { bounds, transform: IDENTITY_BITMAP_TRANSFORM };
+              dragRef.current = {
+                kind: "bitmapManipulate",
+                notebookId: nb.id,
+                layerId: layer.id,
+                handle,
+                bounds,
+                canvas: workCanvas,
+                baseCanvas,
+                floatingCanvas,
+                remainingData,
+                selectionMask: activeMask,
+                width: workCanvas.width,
+                height: workCanvas.height,
+                startPx: pxPt,
+                transform: IDENTITY_BITMAP_TRANSFORM,
+                moved: false
+              };
+              scheduleDraw();
+            });
+            return;
+          }
+        }
         const activeMask =
           s.bitmapSelection &&
           s.bitmapSelection.bounds &&
@@ -2128,17 +2604,140 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         return;
       }
 
-      // Brush (B) or Eraser (E)
+      // Clone Stamp (S) & Healing Brush (J)
+      if (s.activeBitmapTool === "bitmap-clone" || s.activeBitmapTool === "bitmap-heal") {
+        if (e.altKey) {
+          s.setBitmapCloneSource({ x: pxPt.x, y: pxPt.y });
+          s.showBitmapHud(`Clone source set (${Math.round(pxPt.x)}, ${Math.round(pxPt.y)})`);
+          scheduleDraw();
+          return;
+        }
+        const srcStart = s.bitmapCloneSource;
+        if (!srcStart) {
+          s.showBitmapHud("Alt+Click on canvas to set clone source");
+          return;
+        }
+        const mode: "clone" | "heal" = s.activeBitmapTool === "bitmap-heal" ? "heal" : "clone";
+        void loadLayerToCanvas(nb, layer).then((workCanvas) => {
+          const wctx = workCanvas.getContext("2d");
+          if (!wctx) return;
+          const imgData = wctx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+          const srcSnapshot = new Uint8ClampedArray(imgData.data);
+          const cfg = s.bitmapClone;
+          const radius = cfg.size / 2;
+          if (mode === "heal") {
+            stampHealDab(
+              imgData.data,
+              srcSnapshot,
+              workCanvas.width,
+              workCanvas.height,
+              pxPt.x,
+              pxPt.y,
+              srcStart.x,
+              srcStart.y,
+              { radius, hardness: cfg.hardness, opacity: cfg.opacity, selectionMask: s.bitmapSelection }
+            );
+          } else {
+            stampCloneDab(
+              imgData.data,
+              srcSnapshot,
+              workCanvas.width,
+              workCanvas.height,
+              pxPt.x,
+              pxPt.y,
+              srcStart.x,
+              srcStart.y,
+              { radius, hardness: cfg.hardness, opacity: cfg.opacity, selectionMask: s.bitmapSelection }
+            );
+          }
+          wctx.putImageData(imgData, 0, 0);
+          setLiveBitmapLayerOverride({
+            notebookId: nb.id,
+            pageId: page.id,
+            layerId: layer.id,
+            canvas: workCanvas
+          });
+          dragRef.current = {
+            kind: "bitmapClone",
+            notebookId: nb.id,
+            pageId: page.id,
+            layerId: layer.id,
+            mode,
+            canvas: workCanvas,
+            ctx: wctx,
+            srcSnapshot,
+            imgData,
+            srcStart,
+            dstStart: pxPt,
+            lastPx: pxPt
+          };
+          scheduleDraw();
+        });
+        return;
+      }
+
+      // Retouch Tool (R): Smudge / Blur / Sharpen / Dodge / Burn
+      if (s.activeBitmapTool === "bitmap-retouch") {
+        void loadLayerToCanvas(nb, layer).then((workCanvas) => {
+          const wctx = workCanvas.getContext("2d");
+          if (!wctx) return;
+          const imgData = wctx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+          const cfg = s.bitmapRetouch;
+          applyRetouchDab(
+            imgData.data,
+            workCanvas.width,
+            workCanvas.height,
+            pxPt.x,
+            pxPt.y,
+            pxPt.x,
+            pxPt.y,
+            cfg.mode,
+            { radius: cfg.size / 2, hardness: cfg.hardness, strength: cfg.strength, selectionMask: s.bitmapSelection }
+          );
+          wctx.putImageData(imgData, 0, 0);
+          setLiveBitmapLayerOverride({
+            notebookId: nb.id,
+            pageId: page.id,
+            layerId: layer.id,
+            canvas: workCanvas
+          });
+          dragRef.current = {
+            kind: "bitmapRetouch",
+            notebookId: nb.id,
+            pageId: page.id,
+            layerId: layer.id,
+            canvas: workCanvas,
+            ctx: wctx,
+            imgData,
+            lastPx: pxPt
+          };
+          scheduleDraw();
+        });
+        return;
+      }
+
+      // Brush (B) or Eraser (E) — supports Layer Mask editing when active!
       const isErase = s.activeBitmapTool === "bitmap-eraser";
-      void loadLayerToCanvas(nb, layer).then((workCanvas) => {
+      const isMaskEdit = s.editingBitmapMaskLayerId === layer.id && layer.maskDataUrl !== undefined;
+      const loader = isMaskEdit ? loadLayerMaskToCanvas(nb, layer) : loadLayerToCanvas(nb, layer);
+      void loader.then((workCanvas) => {
         const wctx = workCanvas.getContext("2d");
         if (!wctx) return;
         const imgData = wctx.getImageData(0, 0, workCanvas.width, workCanvas.height);
         const toolCfg = isErase ? s.bitmapEraser : s.bitmapBrush;
         const radius = toolCfg.size / 2;
-        const rgba = isErase
-          ? ([0, 0, 0, Math.round(toolCfg.opacity * 255)] as [number, number, number, number])
-          : hexToRgbaBytes(activeColorHex, toolCfg.opacity);
+        const effectiveErase = isMaskEdit ? false : isErase;
+        const rgba: [number, number, number, number] = isMaskEdit
+          ? isErase
+            ? [0, 0, 0, Math.round(toolCfg.opacity * 255)]
+            : (() => {
+                const c = hexToRgbaBytes(activeColorHex, toolCfg.opacity);
+                const lum = Math.round(0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]);
+                return [lum, lum, lum, c[3]];
+              })()
+          : isErase
+            ? [0, 0, 0, Math.round(toolCfg.opacity * 255)]
+            : hexToRgbaBytes(activeColorHex, toolCfg.opacity);
         paintStrokeSegmentWithSymmetry(
           imgData.data,
           workCanvas.width,
@@ -2151,7 +2750,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             radius,
             rgba,
             hardness: toolCfg.hardness,
-            erase: isErase,
+            erase: effectiveErase,
             presetId: toolCfg.presetId,
             angleDeg: toolCfg.angle,
             pressure0: pointerPressure,
@@ -2170,7 +2769,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           notebookId: nb.id,
           pageId: page.id,
           layerId: layer.id,
-          canvas: workCanvas
+          canvas: workCanvas,
+          isMask: isMaskEdit
         });
         dragRef.current = {
           kind: "bitmapPaint",
@@ -2182,7 +2782,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           imgData,
           lastPx: pxPt,
           lastPressure: pointerPressure,
-          erase: isErase
+          erase: isErase,
+          isMask: isMaskEdit
         };
         scheduleDraw();
       });
@@ -2822,6 +3423,21 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
     }
 
+    // Move / Manipulate hover cursors over transform handles
+    if (
+      s.studioMode === "bitmap" &&
+      s.activeBitmapTool === "bitmap-move" &&
+      !spaceRef.current &&
+      !dragRef.current
+    ) {
+      const h = hitBitmapManipulateHandle(s, screen, vp);
+      if (h === "rotate") setDynamicCursor("rotate");
+      else if (h === "nw" || h === "se") setDynamicCursor("nwse");
+      else if (h === "ne" || h === "sw") setDynamicCursor("nesw");
+      else if (h === "n" || h === "s") setDynamicCursor("ns");
+      else if (h === "e" || h === "w") setDynamicCursor("ew");
+    }
+
     // Live Bitmap custom cursor & Eyedropper loupe sampling
     if (s.studioMode === "bitmap" && !spaceRef.current) {
       let sampledHex = bitmapCursor.sampledHex;
@@ -3061,6 +3677,116 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
+    if (drag.kind === "bitmapMarquee") {
+      const nb = s.activeBitmapNotebook;
+      const nbPath = s.activeBitmapNotebookPath;
+      if (nb && nbPath && nb.id === drag.notebookId) {
+        drag.currentPx = worldToNotebookPixel(nbPath, nb, rawWorld);
+        scheduleDraw();
+      }
+      return;
+    }
+
+    if (drag.kind === "bitmapCrop") {
+      const nb = s.activeBitmapNotebook;
+      const nbPath = s.activeBitmapNotebookPath;
+      if (nb && nbPath && nb.id === drag.notebookId) {
+        const px = worldToNotebookPixel(nbPath, nb, rawWorld);
+        drag.currentPx = {
+          x: clamp(px.x, 0, nb.pixelWidth),
+          y: clamp(px.y, 0, nb.pixelHeight)
+        };
+        scheduleDraw();
+      }
+      return;
+    }
+
+    if (drag.kind === "bitmapClone") {
+      const nb = s.activeBitmapNotebook;
+      const nbPath = s.activeBitmapNotebookPath;
+      if (nb && nbPath && nb.id === drag.notebookId) {
+        const pxPt = worldToNotebookPixel(nbPath, nb, rawWorld);
+        const cfg = s.bitmapClone;
+        const radius = cfg.size / 2;
+        const step = Math.max(1, radius * 0.35);
+        const distPx = Math.hypot(pxPt.x - drag.lastPx.x, pxPt.y - drag.lastPx.y);
+        const steps = Math.max(1, Math.ceil(distPx / step));
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          const x = drag.lastPx.x + (pxPt.x - drag.lastPx.x) * t;
+          const y = drag.lastPx.y + (pxPt.y - drag.lastPx.y) * t;
+          const sx = drag.srcStart.x + (x - drag.dstStart.x);
+          const sy = drag.srcStart.y + (y - drag.dstStart.y);
+          if (drag.mode === "heal") {
+            stampHealDab(
+              drag.imgData.data,
+              drag.srcSnapshot,
+              drag.canvas.width,
+              drag.canvas.height,
+              x,
+              y,
+              sx,
+              sy,
+              { radius, hardness: cfg.hardness, opacity: cfg.opacity, selectionMask: s.bitmapSelection }
+            );
+          } else {
+            stampCloneDab(
+              drag.imgData.data,
+              drag.srcSnapshot,
+              drag.canvas.width,
+              drag.canvas.height,
+              x,
+              y,
+              sx,
+              sy,
+              { radius, hardness: cfg.hardness, opacity: cfg.opacity, selectionMask: s.bitmapSelection }
+            );
+          }
+        }
+        drag.ctx.putImageData(drag.imgData, 0, 0);
+        drag.lastPx = pxPt;
+        scheduleDraw();
+      }
+      return;
+    }
+
+    if (drag.kind === "bitmapRetouch") {
+      const nb = s.activeBitmapNotebook;
+      const nbPath = s.activeBitmapNotebookPath;
+      if (nb && nbPath && nb.id === drag.notebookId) {
+        const pxPt = worldToNotebookPixel(nbPath, nb, rawWorld);
+        const cfg = s.bitmapRetouch;
+        const radius = cfg.size / 2;
+        const step = Math.max(1, radius * 0.35);
+        const distPx = Math.hypot(pxPt.x - drag.lastPx.x, pxPt.y - drag.lastPx.y);
+        const steps = Math.max(1, Math.ceil(distPx / step));
+        let prevX = drag.lastPx.x;
+        let prevY = drag.lastPx.y;
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          const x = drag.lastPx.x + (pxPt.x - drag.lastPx.x) * t;
+          const y = drag.lastPx.y + (pxPt.y - drag.lastPx.y) * t;
+          applyRetouchDab(
+            drag.imgData.data,
+            drag.canvas.width,
+            drag.canvas.height,
+            x,
+            y,
+            prevX,
+            prevY,
+            cfg.mode,
+            { radius, hardness: cfg.hardness, strength: cfg.strength, selectionMask: s.bitmapSelection }
+          );
+          prevX = x;
+          prevY = y;
+        }
+        drag.ctx.putImageData(drag.imgData, 0, 0);
+        drag.lastPx = pxPt;
+        scheduleDraw();
+      }
+      return;
+    }
+
     if (drag.kind === "bitmapLasso") {
       const nb = s.activeBitmapNotebook;
       const nbPath = s.activeBitmapNotebookPath;
@@ -3082,10 +3808,18 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         const pxPt = worldToNotebookPixel(nbPath, nb, rawWorld);
         const toolCfg = drag.erase ? s.bitmapEraser : s.bitmapBrush;
         const radius = toolCfg.size / 2;
-        const activeColorHex = s.activeStyle.fill ?? s.activePickedColor ?? "#000000";
-        const rgba = drag.erase
-          ? ([0, 0, 0, Math.round(toolCfg.opacity * 255)] as [number, number, number, number])
-          : hexToRgbaBytes(activeColorHex, toolCfg.opacity);
+        const activeColorHex = s.bitmapForegroundColor || "#111827";
+        const rgba: [number, number, number, number] = drag.isMask
+          ? drag.erase
+            ? [0, 0, 0, Math.round(toolCfg.opacity * 255)]
+            : (() => {
+                const c = hexToRgbaBytes(activeColorHex, toolCfg.opacity);
+                const lum = Math.round(0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]);
+                return [lum, lum, lum, c[3]];
+              })()
+          : drag.erase
+            ? [0, 0, 0, Math.round(toolCfg.opacity * 255)]
+            : hexToRgbaBytes(activeColorHex, toolCfg.opacity);
         paintStrokeSegmentWithSymmetry(
           drag.imgData.data,
           drag.canvas.width,
@@ -3098,7 +3832,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             radius,
             rgba,
             hardness: toolCfg.hardness,
-            erase: drag.erase,
+            erase: drag.isMask ? false : drag.erase,
             presetId: toolCfg.presetId,
             angleDeg: toolCfg.angle,
             pressure0: drag.lastPressure,
@@ -3115,6 +3849,37 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         drag.ctx.putImageData(drag.imgData, 0, 0);
         drag.lastPx = pxPt;
         drag.lastPressure = pressure;
+        scheduleDraw();
+      }
+      return;
+    }
+
+    if (drag.kind === "bitmapManipulate") {
+      const nb = s.activeBitmapNotebook;
+      const nbPath = s.activeBitmapNotebookPath;
+      if (nb && nbPath && nb.id === drag.notebookId) {
+        const pxPt = worldToNotebookPixel(nbPath, nb, rawWorld);
+        let t: BitmapAffineTransform;
+        if (drag.handle === "rotate") {
+          const pivot = {
+            x: drag.bounds.x + drag.bounds.width / 2,
+            y: drag.bounds.y + drag.bounds.height / 2
+          };
+          const angle = computeRotationAngle(pivot, drag.startPx, pxPt, mods.shift);
+          t = { ...IDENTITY_BITMAP_TRANSFORM, rotationRad: angle, pivotX: pivot.x, pivotY: pivot.y };
+        } else {
+          t = computeBitmapResizeTransform(drag.bounds, drag.handle, drag.startPx, pxPt, mods.shift);
+        }
+        drag.transform = t;
+        drag.moved = true;
+        const transformed = applyAffineTransformToBitmap(drag.floatingCanvas, drag.width, drag.height, t);
+        const ctx2 = drag.canvas.getContext("2d");
+        if (ctx2) {
+          ctx2.clearRect(0, 0, drag.width, drag.height);
+          if (drag.remainingData) ctx2.drawImage(drag.baseCanvas, 0, 0);
+          ctx2.drawImage(transformed, 0, 0);
+        }
+        manipulatePreviewRef.current = { bounds: drag.bounds, transform: t };
         scheduleDraw();
       }
       return;
@@ -3557,11 +4322,83 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (drag.kind === "bitmapPaint") {
       const dataUrl = drag.canvas.toDataURL("image/png");
       setLiveBitmapLayerOverride(null);
+      if (drag.isMask) {
+        s.commitBitmapLayerMask(drag.notebookId, drag.layerId, dataUrl, "Painted layer mask");
+      } else {
+        s.commitBitmapLayerImage(
+          drag.notebookId,
+          drag.layerId,
+          dataUrl,
+          drag.erase ? "Erased raster stroke" : "Painted raster stroke"
+        );
+      }
+      scheduleDraw();
+      return;
+    }
+
+    if (drag.kind === "bitmapMarquee") {
+      const rx = Math.min(drag.startPx.x, drag.currentPx.x);
+      const ry = Math.min(drag.startPx.y, drag.currentPx.y);
+      const rw = Math.abs(drag.currentPx.x - drag.startPx.x);
+      const rh = Math.abs(drag.currentPx.y - drag.startPx.y);
+      if (rw >= 2 && rh >= 2) {
+        let m =
+          drag.shape === "ellipse"
+            ? createEllipseSelectionMask(drag.width, drag.height, { x: rx, y: ry, width: rw, height: rh })
+            : createRectSelectionMask(drag.width, drag.height, { x: rx, y: ry, width: rw, height: rh });
+        if (drag.feather > 0) {
+          m = featherSelectionMask(m, drag.feather);
+        }
+        const combined = combineSelectionMasks(s.bitmapSelection, m, drag.mode);
+        s.setBitmapSelection(combined.bounds ? combined : null);
+        s.showBitmapHud(
+          combined.bounds
+            ? `Selected ${combined.bounds.width}×${combined.bounds.height} px`
+            : "Selection empty"
+        );
+      } else if (drag.mode === "replace") {
+        s.clearBitmapSelection();
+      }
+      scheduleDraw();
+      return;
+    }
+
+    if (drag.kind === "bitmapCrop") {
+      const rx = Math.round(Math.min(drag.startPx.x, drag.currentPx.x));
+      const ry = Math.round(Math.min(drag.startPx.y, drag.currentPx.y));
+      const rw = Math.round(Math.abs(drag.currentPx.x - drag.startPx.x));
+      const rh = Math.round(Math.abs(drag.currentPx.y - drag.startPx.y));
+      if (rw >= 4 && rh >= 4) {
+        s.setBitmapCropRect({ x: rx, y: ry, width: rw, height: rh });
+        s.showBitmapHud(`Crop ${rw}×${rh} px — Press Enter to Apply or Esc to Cancel`);
+      } else {
+        s.setBitmapCropRect(null);
+      }
+      scheduleDraw();
+      return;
+    }
+
+    if (drag.kind === "bitmapClone") {
+      const dataUrl = drag.canvas.toDataURL("image/png");
+      setLiveBitmapLayerOverride(null);
       s.commitBitmapLayerImage(
         drag.notebookId,
         drag.layerId,
         dataUrl,
-        drag.erase ? "Erased raster stroke" : "Painted raster stroke"
+        drag.mode === "heal" ? "Healing brush stroke" : "Clone stamp stroke"
+      );
+      scheduleDraw();
+      return;
+    }
+
+    if (drag.kind === "bitmapRetouch") {
+      const dataUrl = drag.canvas.toDataURL("image/png");
+      setLiveBitmapLayerOverride(null);
+      s.commitBitmapLayerImage(
+        drag.notebookId,
+        drag.layerId,
+        dataUrl,
+        `Retouch (${s.bitmapRetouch.mode})`
       );
       scheduleDraw();
       return;
@@ -3584,6 +4421,36 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         );
       } else if (drag.mode === "replace") {
         s.clearBitmapSelection();
+      }
+      scheduleDraw();
+      return;
+    }
+
+    if (drag.kind === "bitmapManipulate") {
+      setLiveBitmapLayerOverride(null);
+      manipulatePreviewRef.current = null;
+      const t = drag.transform;
+      const changed =
+        drag.moved &&
+        (Math.abs(t.tx) > 1e-6 ||
+          Math.abs(t.ty) > 1e-6 ||
+          Math.abs(t.scaleX - 1) > 1e-6 ||
+          Math.abs(t.scaleY - 1) > 1e-6 ||
+          Math.abs(t.rotationRad) > 1e-9);
+      if (changed) {
+        s.commitBitmapLayerImage(
+          drag.notebookId,
+          drag.layerId,
+          drag.canvas.toDataURL("image/png"),
+          drag.handle === "rotate"
+            ? `Rotated ${drag.selectionMask ? "selected pixels" : "raster layer"} ${Math.round((t.rotationRad * 180) / Math.PI)}°`
+            : `Resized ${drag.selectionMask ? "selected pixels" : "raster layer"}`
+        );
+        if (drag.selectionMask) {
+          const nextMask = transformSelectionMask(drag.selectionMask, drag.width, drag.height, t);
+          s.setBitmapSelection(nextMask.bounds ? nextMask : null);
+        }
+        layerBoundsCacheRef.current = null;
       }
       scheduleDraw();
       return;
@@ -3906,6 +4773,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     e.preventDefault();
     const s = storeRef.current;
     refreshRect();
+    if (s.studioMode === "bitmap") {
+      setContextMenu({ x: e.clientX, y: e.clientY, guideId: null });
+      return;
+    }
     const screen = toLocal(e.clientX, e.clientY);
     const vpNow = currentViewport();
     const world = screenToWorld(screen, vpNow);
@@ -3942,6 +4813,68 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   const buildContextMenuEntries = (): ContextMenuEntry[] => {
     const s = store;
+    if (s.studioMode === "bitmap") {
+      const nb = s.activeBitmapNotebook;
+      const page = nb ? getActivePage(nb) : null;
+      const activeLayer = nb ? getActiveLayer(nb) : null;
+      const layerIdx = page && activeLayer ? page.layers.findIndex((l) => l.id === activeLayer.id) : -1;
+      const hasSel = Boolean(s.bitmapSelection?.bounds);
+      return [
+        {
+          id: "bmp-deselect",
+          label: "Deselect",
+          shortcut: "Ctrl+D",
+          disabled: !hasSel,
+          onSelect: () => s.clearBitmapSelection()
+        },
+        {
+          id: "bmp-invert-sel",
+          label: "Invert Selection",
+          disabled: !nb,
+          onSelect: () => s.invertBitmapSelection()
+        },
+        {
+          id: "bmp-clear-sel",
+          label: "Clear Selection Pixels",
+          shortcut: "Del",
+          disabled: !hasSel,
+          danger: true,
+          onSelect: () => void s.clearSelectedBitmapPixels()
+        },
+        { id: "bmp-div-1", separator: true },
+        {
+          id: "bmp-flip-h",
+          label: "Flip Layer Horizontally",
+          disabled: !activeLayer,
+          onSelect: () => void s.flipActiveBitmapLayer("horizontal")
+        },
+        {
+          id: "bmp-flip-v",
+          label: "Flip Layer Vertically",
+          disabled: !activeLayer,
+          onSelect: () => void s.flipActiveBitmapLayer("vertical")
+        },
+        { id: "bmp-div-2", separator: true },
+        {
+          id: "bmp-dup-layer",
+          label: "Duplicate Layer",
+          disabled: !activeLayer,
+          onSelect: () => activeLayer && s.duplicateBitmapLayer(activeLayer.id)
+        },
+        {
+          id: "bmp-merge-down",
+          label: "Merge Down",
+          disabled: !activeLayer || layerIdx <= 0,
+          onSelect: () => activeLayer && void s.mergeBitmapLayerDown(activeLayer.id)
+        },
+        {
+          id: "bmp-flatten",
+          label: "Flatten Layers",
+          disabled: !page || page.layers.length <= 1,
+          onSelect: () => void s.flattenBitmapLayers()
+        }
+      ];
+    }
     const selected = s.doc.paths.filter((p) => s.selectedPathIds.has(p.id));
     const guideCount = s.doc.guides?.length ?? 0;
     const guideItems: ContextMenuEntry[] = [];
@@ -4206,7 +5139,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           altHeld &&
           (store.activeBitmapTool === "bitmap-brush" || store.activeBitmapTool === "bitmap-fill");
         const effectiveTool = isAltLoupe ? "bitmap-eyedropper" : store.activeBitmapTool;
-        const activeColor = store.activeStyle.fill ?? store.activePickedColor ?? "#000000";
+        const activeColor = store.bitmapForegroundColor || "#111827";
 
         if (effectiveTool === "bitmap-eyedropper") {
           const sampled = bitmapCursor.sampledAlpha > 0 ? bitmapCursor.sampledHex : "transparent";
@@ -4366,6 +5299,33 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         </div>
       )}
 
+      {store.studioMode === "bitmap" && store.activeBitmapTool === "bitmap-crop" && store.bitmapCropRect && (
+        <div
+          className="bitmap-crop-hud"
+          role="toolbar"
+          aria-label="Crop actions"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <span className="mono-val">
+            Crop {Math.round(store.bitmapCropRect.width)}×{Math.round(store.bitmapCropRect.height)} px
+          </span>
+          <button
+            type="button"
+            className="mini-btn active"
+            onClick={() => void store.applyBitmapCrop()}
+          >
+            Apply Crop
+          </button>
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={() => store.cancelBitmapCrop()}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
       {contextMenu && (
         <CanvasContextMenu
           x={contextMenu.x}
@@ -4374,6 +5334,67 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           onClose={closeContextMenu}
         />
       )}
+      {bitmapTextEdit && store.studioMode === "bitmap" && (() => {
+        const ts = store.bitmapTypeSettings;
+        const nb = store.activeBitmapNotebook;
+        const nbPath = store.activeBitmapNotebookPath;
+        const vp = liveViewportRef.current ?? store.viewport;
+        const pxSize =
+          nb && nbPath ? bitmapTextPixelSize(ts.fontSize, nb.pixelWidth, notebookWorldWidth(nbPath)) : ts.fontSize;
+        const screenSize = Math.max(8, pxSize * vp.zoom * (nb && nbPath ? notebookWorldWidth(nbPath) / Math.max(1, nb.pixelWidth) : 1));
+        return (
+          <div
+            className="bitmap-type-editor"
+            style={{ left: bitmapTextEdit.screen.x, top: bitmapTextEdit.screen.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <textarea
+              ref={bitmapTextAreaRef}
+              className="bitmap-type-textarea"
+              aria-label="Bitmap text"
+              value={bitmapTextEdit.value}
+              placeholder="Type…"
+              autoFocus
+              style={{
+                fontFamily: getFontCssFamily(ts.fontFamily),
+                fontSize: screenSize,
+                fontWeight: ts.fontWeight,
+                fontStyle: ts.fontStyle,
+                textAlign: ts.align,
+                color: store.bitmapForegroundColor
+              }}
+              onChange={(e) =>
+                setBitmapTextEdit((prev) => (prev ? { ...prev, value: e.target.value } : prev))
+              }
+              onBlur={() => {
+                const edit = bitmapTextEditRef.current;
+                if (edit && edit.value.trim()) commitBitmapText();
+                else if (edit) cancelBitmapText();
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  cancelBitmapText();
+                } else if (e.key === "Enter" && !e.shiftKey) {
+                  // Enter (or Ctrl+Enter) commits; Shift+Enter inserts a new line.
+                  e.preventDefault();
+                  commitBitmapText();
+                }
+              }}
+            />
+            <div className="bitmap-type-actions">
+              <button type="button" className="mini-btn" onMouseDown={(e) => e.preventDefault()} onClick={cancelBitmapText}>
+                Cancel
+              </button>
+              <button type="button" className="mini-btn accent" onMouseDown={(e) => e.preventDefault()} onClick={commitBitmapText}>
+                Apply
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {(
         <textarea
           ref={inlineTextareaRef}

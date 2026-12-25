@@ -14,7 +14,8 @@ export const PORTABLE_STORAGE_KEYS: readonly string[] = [
   "draftline.panelLayout.v1",
   "lumina.toolrail.mode",
   "lumina-autosave-v1",
-  "lumina.updateRepo.v1"
+  "lumina.updateRepo.v1",
+  "lumina:customArtboardDpi"
 ];
 
 export interface PortableBackend {

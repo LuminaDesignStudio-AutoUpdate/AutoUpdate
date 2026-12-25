@@ -407,6 +407,26 @@ const BitmapNotebookLayersView: React.FC<{ store: EditorStore }> = ({ store }) =
                     <span className="bitmap-thumb-blank" />
                   )}
                 </span>
+                {layer.maskDataUrl !== undefined && (
+                  <button
+                    type="button"
+                    className={`mini-btn bitmap-mask-badge ${store.editingBitmapMaskLayerId === layer.id ? "active" : ""} ${layer.maskEnabled === false ? "off" : ""}`}
+                    title={
+                      store.editingBitmapMaskLayerId === layer.id
+                        ? "Editing layer mask (click to return to painting layer pixels)"
+                        : "Click to paint on this layer's mask (white=reveal, black=hide)"
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      store.setActiveBitmapLayer(layer.id);
+                      store.setEditingBitmapMaskLayerId(
+                        store.editingBitmapMaskLayerId === layer.id ? null : layer.id
+                      );
+                    }}
+                  >
+                    {layer.maskEnabled === false ? "M✕" : "M"}
+                  </button>
+                )}
                 {renamingLayerId === layer.id ? (
                   <input
                     type="text"
@@ -473,6 +493,79 @@ const BitmapNotebookLayersView: React.FC<{ store: EditorStore }> = ({ store }) =
           );
         })}
       </div>
+
+      {/* Layer operations & Mask controls */}
+      {activeLayer && (
+        <div className="bitmap-layer-ops-bar" data-testid="bitmap-layer-ops">
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={() => store.duplicateBitmapLayer(activeLayer.id)}
+            title="Duplicate active layer"
+          >
+            Dup
+          </button>
+          <button
+            type="button"
+            className="mini-btn"
+            disabled={activePage.layers.findIndex((l) => l.id === activeLayer.id) <= 0}
+            onClick={() => void store.mergeBitmapLayerDown(activeLayer.id)}
+            title="Merge active layer down into the layer below"
+          >
+            Merge ↓
+          </button>
+          <button
+            type="button"
+            className="mini-btn"
+            disabled={activePage.layers.length <= 1}
+            onClick={() => void store.flattenBitmapLayers()}
+            title="Flatten all visible layers into one"
+          >
+            Flatten
+          </button>
+          {activeLayer.maskDataUrl === undefined ? (
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={() => store.addBitmapLayerMask(activeLayer.id)}
+              title="Add non-destructive grayscale layer mask"
+            >
+              + Mask
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`mini-btn ${store.editingBitmapMaskLayerId === activeLayer.id ? "active" : ""}`}
+                onClick={() =>
+                  store.setEditingBitmapMaskLayerId(
+                    store.editingBitmapMaskLayerId === activeLayer.id ? null : activeLayer.id
+                  )
+                }
+                title="Toggle painting on the layer mask vs layer pixels"
+              >
+                {store.editingBitmapMaskLayerId === activeLayer.id ? "Mask ON" : "Edit M"}
+              </button>
+              <button
+                type="button"
+                className="mini-btn"
+                onClick={() => store.toggleBitmapLayerMask(activeLayer.id)}
+                title={activeLayer.maskEnabled === false ? "Enable layer mask" : "Disable layer mask"}
+              >
+                {activeLayer.maskEnabled === false ? "Show M" : "Hide M"}
+              </button>
+              <button
+                type="button"
+                className="mini-btn danger"
+                onClick={() => store.deleteBitmapLayerMask(activeLayer.id)}
+                title="Delete layer mask"
+              >
+                Del M
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Raster layers footer */}
       <div className="layers-footer-bar">

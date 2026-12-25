@@ -8,7 +8,11 @@ import type {
   BitmapNotebook,
   BitmapSelectionMask,
   BitmapSymmetrySettings,
+  BitmapCloneSettings,
+  BitmapMarqueeSettings,
+  BitmapRetouchSettings,
   BitmapToolId,
+  BitmapTypeSettings,
   BitmapWandSettings,
   ColorTarget,
   CustomSwatch,
@@ -25,6 +29,7 @@ import type {
   SwatchLibrary,
   TextData,
   ToolId,
+  Vec2,
   VectorPath,
   ViewportState
 } from "../types/document";
@@ -32,6 +37,8 @@ import {
   canRedo,
   canUndo,
   createHistory,
+  getHistoryEntries,
+  jumpToHistoryIndex as jumpHistoryToIndex,
   pushHistory,
   redoHistory,
   replacePresent,
@@ -41,15 +48,32 @@ import { ARTBOARD_PRESETS, createStarterDocument, createStarterDocumentForArtboa
 import { clearActiveFile } from "../bridge/fileSession";
 import { createDefaultStyle } from "../core/shapes";
 import {
+  addLayerMask,
   addNotebookPage,
   addPageLayer,
   clearSelectedPixels,
+  compositeFloatingPixels,
+  computeBitmapAlignDelta,
+  computeCroppedNotebookPath,
+  computeLayerNonTransparentBounds,
+  deleteLayerMask,
+  duplicatePageLayer,
+  extractSelectedPixels,
+  flattenPageLayers,
+  flipLayerRgba,
+  getNotebookCompositeCanvas,
+  loadLayerMaskToCanvas,
+  mergePageLayerDown,
+  toggleLayerMask,
+  translateLayerRgba,
+  translateSelectionMask,
   computeDefaultNotebookPixelSize,
   createBitmapNotebook,
   createBitmapNotebookPath,
   deleteNotebookPage,
   deletePageLayer,
   duplicateNotebookPage,
+  DEFAULT_BITMAP_DPI,
   getActiveLayer,
   getActivePage,
   getBrushPreset,
@@ -63,6 +87,14 @@ import {
   switchNotebookPage,
   updatePageLayer
 } from "../core/bitmapEngine";
+import { loadCustomArtboardDpi, saveCustomArtboardDpi } from "../core/customArtboardDpi";
+import { applyBitmapAdjustmentsToRgba, type BitmapAdjustmentParams } from "../core/bitmapAdjustments";
+import {
+  applyFlattenVectorsToBitmap,
+  countFlattenableVectors,
+  type FlattenVectorsOptions
+} from "../core/flattenVectors";
+import { renderVectorArtworkToCanvas } from "../core/pngExport";
 import {
   alignPaths,
   buildAlignUnits,
@@ -155,6 +187,19 @@ const DISTRIBUTE_OP_LABELS: Record<DistributeOp, string> = {
 };
 
 
+
+export const DEFAULT_BITMAP_FOREGROUND = "#111827";
+export const DEFAULT_BITMAP_BACKGROUND = "#ffffff";
+
+/** Pure swap of bitmap foreground/background colors. */
+export function swapBitmapColorPair(fg: string, bg: string): { foreground: string; background: string } {
+  return { foreground: bg, background: fg };
+}
+
+/** Pure reset of bitmap colors to defaults (foreground dark, background white). */
+export function resetBitmapColorPair(): { foreground: string; background: string } {
+  return { foreground: DEFAULT_BITMAP_FOREGROUND, background: DEFAULT_BITMAP_BACKGROUND };
+}
 
 const AUTOSAVE_STORAGE_KEY = "lumina-autosave-v1";
 
@@ -314,6 +359,24 @@ export function useEditorStore() {
   // Phase 2: Bitmap Design Studio state
   const [studioMode, setStudioModeRaw] = useState<StudioMode>("vector");
   const [activeBitmapTool, setActiveBitmapTool] = useState<BitmapToolId>("bitmap-brush");
+  // Bitmap Studio foreground / background colors (independent of vector Fill / Stroke).
+  const [bitmapForegroundColor, setBitmapForegroundColorState] = useState<string>(DEFAULT_BITMAP_FOREGROUND);
+  const [bitmapBackgroundColor, setBitmapBackgroundColorState] = useState<string>(DEFAULT_BITMAP_BACKGROUND);
+  const bitmapColorsRef = useRef({
+    foreground: DEFAULT_BITMAP_FOREGROUND,
+    background: DEFAULT_BITMAP_BACKGROUND
+  });
+  bitmapColorsRef.current = {
+    foreground: bitmapForegroundColor,
+    background: bitmapBackgroundColor
+  };
+  const [bitmapTypeSettings, setBitmapTypeSettings] = useState<BitmapTypeSettings>({
+    fontFamily: "sans",
+    fontSize: 48,
+    fontWeight: "normal",
+    fontStyle: "normal",
+    align: "left"
+  });
   const [activeBitmapNotebookId, setActiveBitmapNotebookId] = useState<string | null>(null);
   const [bitmapBrush, setBitmapBrush] = useState<BitmapBrushSettings>({
     presetId: "hard-round",
@@ -344,6 +407,24 @@ export function useEditorStore() {
   const [bitmapWand, setBitmapWand] = useState<BitmapWandSettings>({
     tolerance: 32
   });
+  const [bitmapMarquee, setBitmapMarquee] = useState<BitmapMarqueeSettings>({
+    shape: "rect",
+    feather: 0
+  });
+  const [bitmapClone, setBitmapClone] = useState<BitmapCloneSettings>({
+    size: 28,
+    hardness: 0.7,
+    opacity: 1
+  });
+  const [bitmapCloneSource, setBitmapCloneSource] = useState<Vec2 | null>(null);
+  const [bitmapRetouch, setBitmapRetouch] = useState<BitmapRetouchSettings>({
+    mode: "smudge",
+    size: 24,
+    hardness: 0.5,
+    strength: 0.5
+  });
+  const [bitmapCropRect, setBitmapCropRect] = useState<Rect | null>(null);
+  const [editingBitmapMaskLayerId, setEditingBitmapMaskLayerId] = useState<string | null>(null);
   const [bitmapSymmetry, setBitmapSymmetry] = useState<BitmapSymmetrySettings>({
     mode: "off",
     radialSpokes: 6,
@@ -402,8 +483,8 @@ export function useEditorStore() {
   }, []);
 
 
-  const commitDoc = useCallback((updater: (prev: DraftlineDocument) => DraftlineDocument) => {
-    setHistory((h) => pushHistory(h, updater(h.present)));
+  const commitDoc = useCallback((updater: (prev: DraftlineDocument) => DraftlineDocument, label?: string) => {
+    setHistory((h) => pushHistory(h, updater(h.present), label ?? "Edit"));
   }, []);
 
   const previewDoc = useCallback((updater: (prev: DraftlineDocument) => DraftlineDocument) => {
@@ -486,6 +567,19 @@ export function useEditorStore() {
     setSelectedSegment(null);
     setSelectedMeshNodes([]);
     setEditingTextId(null);
+  }, []);
+
+  const historyEntries = useMemo(() => getHistoryEntries(history), [history]);
+
+  const jumpToHistoryIndex = useCallback((index: number) => {
+    setHistory((h) => jumpHistoryToIndex(h, index));
+    setSelectedAnchor(null);
+    setSelectedAnchorsState([]);
+    setSelectedHandle(null);
+    setSelectedSegment(null);
+    setSelectedMeshNodes([]);
+    setEditingTextId(null);
+    setStatusMessage(`Jumped to history step #${index + 1}`);
   }, []);
 
   const toggleSmartGuides = useCallback(() => {
@@ -575,10 +669,12 @@ export function useEditorStore() {
           artboard: {
             ...prev.artboard,
             presetId: "custom",
-            name: `Custom ${formatUnit(prev.artboard.width, prev.artboard.unit)} × ${formatUnit(prev.artboard.height, prev.artboard.unit)}`
+            name: `Custom ${formatUnit(prev.artboard.width, prev.artboard.unit)} × ${formatUnit(prev.artboard.height, prev.artboard.unit)}`,
+            // Custom artboards use the saved custom DPI (100 by default), not the previous preset's DPI.
+            dpi: loadCustomArtboardDpi()
           }
         }));
-        setStatusMessage("Custom artboard selected — enter W and H then click Apply");
+        setStatusMessage("Custom artboard selected — enter W, H and DPI then click Apply");
         return;
       }
       const preset = ARTBOARD_PRESETS.find((p) => p.id === presetId);
@@ -600,9 +696,11 @@ export function useEditorStore() {
   );
 
   const setCustomArtboardSize = useCallback(
-    (widthPx: number, heightPx: number) => {
+    (widthPx: number, heightPx: number, dpi?: number) => {
       const w = clamp(widthPx, 24, MAX_ARTBOARD_PX); // 0.25 in to 2,500 in (63,500 mm)
       const h = clamp(heightPx, 24, MAX_ARTBOARD_PX);
+      const nextDpi =
+        dpi !== undefined && Number.isFinite(dpi) ? saveCustomArtboardDpi(dpi) : undefined;
       commitDoc((prev) => {
         const u = prev.artboard.unit;
         return {
@@ -612,12 +710,15 @@ export function useEditorStore() {
             presetId: "custom",
             name: `Custom ${formatUnit(w, u)} × ${formatUnit(h, u)}`,
             width: w,
-            height: h
+            height: h,
+            ...(nextDpi !== undefined ? { dpi: nextDpi } : {})
           }
         };
       });
       setStatusMessage(
-        `Custom artboard applied: ${formatUnit(w, doc.artboard.unit)} × ${formatUnit(h, doc.artboard.unit)}`
+        `Custom artboard applied: ${formatUnit(w, doc.artboard.unit)} × ${formatUnit(h, doc.artboard.unit)}${
+          nextDpi !== undefined ? ` @ ${nextDpi} DPI` : ""
+        }`
       );
     },
     [commitDoc, doc.artboard.unit]
@@ -1985,7 +2086,7 @@ export function useEditorStore() {
         name: opts?.name?.trim() || `Notebook ${existingCount + 1}`,
         pixelWidth,
         pixelHeight,
-        dpi: doc.artboard.dpi,
+        dpi: doc.artboard.dpi || DEFAULT_BITMAP_DPI,
         initialImageDataUrl: opts?.initialImageDataUrl
       });
       const bounds: Rect = opts?.boundsRect ?? {
@@ -2012,6 +2113,47 @@ export function useEditorStore() {
       return nb;
     },
     [doc.artboard.width, doc.artboard.height, doc.artboard.dpi, doc.bitmapNotebooks, commitDoc]
+  );
+
+  /**
+   * Flatten Vectors to Bitmap: composite visible vector objects into a new Bitmap Notebook
+   * covering the artboard at the chosen DPI, in one undoable step.
+   */
+  const flattenVectorsToBitmap = useCallback(
+    (options: FlattenVectorsOptions): boolean => {
+      if (countFlattenableVectors(doc) === 0) {
+        setStatusMessage("Nothing to flatten — no visible vector objects on the artboard");
+        return false;
+      }
+      const dpi = Number.isFinite(options.dpi) && options.dpi > 0 ? Math.round(options.dpi) : 100;
+      let rendered: ReturnType<typeof renderVectorArtworkToCanvas>;
+      try {
+        rendered = renderVectorArtworkToCanvas(doc, dpi);
+      } catch (err) {
+        setStatusMessage(
+          `Flatten failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+        return false;
+      }
+      const imageDataUrl = rendered.canvas.toDataURL("image/png");
+      const result = applyFlattenVectorsToBitmap(doc, { ...options, dpi }, {
+        imageDataUrl,
+        pixelWidth: rendered.spec.widthPx,
+        pixelHeight: rendered.spec.heightPx
+      });
+      if (!result.notebookId) return false;
+      const notebookId = result.notebookId;
+      commitDoc(() => result.doc);
+      setActiveBitmapNotebookId(notebookId);
+      const n = result.flattenedCount;
+      setStatusMessage(
+        `Flattened ${n} vector object${n === 1 ? "" : "s"} to a Bitmap Notebook (${rendered.spec.widthPx}×${rendered.spec.heightPx} px @ ${rendered.spec.effectiveDpi} DPI) — originals ${
+          options.keepOriginals ? "hidden & kept" : "removed"
+        }`
+      );
+      return true;
+    },
+    [doc, commitDoc]
   );
 
   const importImageAsBitmapNotebook = useCallback(
@@ -2127,7 +2269,27 @@ export function useEditorStore() {
             [notebookId]: nextNb
           }
         };
-      });
+      }, message ?? "Edit raster layer");
+      if (message) setStatusMessage(message);
+    },
+    [commitDoc]
+  );
+
+  const commitBitmapLayerMask = useCallback(
+    (notebookId: string, layerId: string, maskDataUrl: string, message?: string) => {
+      invalidateNotebookComposite(notebookId);
+      commitDoc((prev) => {
+        const current = prev.bitmapNotebooks?.[notebookId];
+        if (!current) return prev;
+        const nextNb = updatePageLayer(current, layerId, { maskDataUrl, maskEnabled: true });
+        return {
+          ...prev,
+          bitmapNotebooks: {
+            ...(prev.bitmapNotebooks ?? {}),
+            [notebookId]: nextNb
+          }
+        };
+      }, message ?? "Edit layer mask");
       if (message) setStatusMessage(message);
     },
     [commitDoc]
@@ -2154,6 +2316,48 @@ export function useEditorStore() {
     [updateActiveBitmapNotebook]
   );
 
+  const setBitmapForegroundColor = useCallback((hex: string) => {
+    if (typeof hex === "string" && hex.trim()) setBitmapForegroundColorState(hex);
+  }, []);
+  const setBitmapBackgroundColor = useCallback((hex: string) => {
+    if (typeof hex === "string" && hex.trim()) setBitmapBackgroundColorState(hex);
+  }, []);
+  const swapBitmapColors = useCallback(() => {
+    const fg = bitmapColorsRef.current.foreground;
+    const bg = bitmapColorsRef.current.background;
+    bitmapColorsRef.current = { foreground: bg, background: fg };
+    setBitmapForegroundColorState(bg);
+    setBitmapBackgroundColorState(fg);
+  }, []);
+  const resetBitmapColors = useCallback(() => {
+    const d = resetBitmapColorPair();
+    bitmapColorsRef.current = d;
+    setBitmapForegroundColorState(d.foreground);
+    setBitmapBackgroundColorState(d.background);
+    setStatusMessage("Reset bitmap colors to default (foreground dark, background white)");
+  }, []);
+  const updateBitmapTypeSettings = useCallback((patch: Partial<BitmapTypeSettings>) => {
+    setBitmapTypeSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  /** Add a new raster layer with the given pixels to the active page of a notebook (single undo step). */
+  const addBitmapLayerWithImage = useCallback(
+    (notebookId: string, name: string, imageDataUrl: string, message?: string) => {
+      commitDoc((prev) => {
+        const nb = prev.bitmapNotebooks?.[notebookId];
+        if (!nb) return prev;
+        const next = addPageLayer(nb, name, imageDataUrl);
+        return {
+          ...prev,
+          bitmapNotebooks: { ...(prev.bitmapNotebooks ?? {}), [notebookId]: next }
+        };
+      });
+      invalidateNotebookComposite(notebookId);
+      if (message) setStatusMessage(message);
+    },
+    [commitDoc]
+  );
+
   const addBitmapLayer = useCallback(
     (name?: string) => updateActiveBitmapNotebook((nb) => addPageLayer(nb, name), "Added raster layer"),
     [updateActiveBitmapNotebook]
@@ -2176,9 +2380,321 @@ export function useEditorStore() {
     [updateActiveBitmapNotebook]
   );
   const setActiveBitmapLayer = useCallback(
-    (layerId: string) => updateActiveBitmapNotebook((nb) => setActivePageLayer(nb, layerId)),
+    (layerId: string) => {
+      setEditingBitmapMaskLayerId((cur) => (cur === layerId ? cur : null));
+      updateActiveBitmapNotebook((nb) => setActivePageLayer(nb, layerId));
+    },
     [updateActiveBitmapNotebook]
   );
+
+  const duplicateBitmapLayer = useCallback(
+    (layerId: string) =>
+      updateActiveBitmapNotebook((nb) => duplicatePageLayer(nb, layerId), "Duplicated raster layer"),
+    [updateActiveBitmapNotebook]
+  );
+
+  const mergeBitmapLayerDown = useCallback(
+    async (layerId: string) => {
+      const nb = activeBitmapNotebook;
+      if (!nb) return;
+      const page = getActivePage(nb);
+      const idx = page.layers.findIndex((l) => l.id === layerId);
+      if (idx <= 0) return;
+      const lower = page.layers[idx - 1];
+      const upper = page.layers[idx];
+
+      const canvas = document.createElement("canvas");
+      canvas.width = nb.pixelWidth;
+      canvas.height = nb.pixelHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      const drawMasked = async (layer: typeof lower) => {
+        if (!layer.visible || layer.opacity <= 0) return;
+        const lc = await loadLayerToCanvas(nb, layer);
+        if (layer.maskDataUrl && layer.maskEnabled !== false) {
+          const mc = await loadLayerMaskToCanvas(nb, layer);
+          const lctx = lc.getContext("2d");
+          const mctx = mc.getContext("2d");
+          if (lctx && mctx) {
+            const ld = lctx.getImageData(0, 0, lc.width, lc.height);
+            const md = mctx.getImageData(0, 0, mc.width, mc.height).data;
+            for (let i = 0; i < ld.data.length; i += 4) {
+              if (ld.data[i + 3] === 0) continue;
+              const lum = (0.299 * md[i] + 0.587 * md[i + 1] + 0.114 * md[i + 2]) / 255;
+              ld.data[i + 3] = Math.round(ld.data[i + 3] * lum);
+            }
+            lctx.putImageData(ld, 0, 0);
+          }
+        }
+        ctx.save();
+        ctx.globalAlpha = clamp(layer.opacity, 0, 1);
+        ctx.globalCompositeOperation = layer.blendMode;
+        ctx.drawImage(lc, 0, 0);
+        ctx.restore();
+      };
+
+      await drawMasked(lower);
+      await drawMasked(upper);
+      const mergedUrl = canvas.toDataURL("image/png");
+      commitDoc((prev) => {
+        const cur = prev.bitmapNotebooks?.[nb.id];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          bitmapNotebooks: {
+            ...(prev.bitmapNotebooks ?? {}),
+            [nb.id]: mergePageLayerDown(cur, layerId, mergedUrl)
+          }
+        };
+      }, "Merge layer down");
+      invalidateNotebookComposite(nb.id);
+      setEditingBitmapMaskLayerId(null);
+      setStatusMessage(`Merged "${upper.name}" down into "${lower.name}"`);
+    },
+    [activeBitmapNotebook, commitDoc]
+  );
+
+  const flattenBitmapLayers = useCallback(async () => {
+    const nb = activeBitmapNotebook;
+    if (!nb) return;
+    const page = getActivePage(nb);
+    if (page.layers.length <= 1) return;
+    const comp = getNotebookCompositeCanvas(nb);
+    const flatUrl = comp ? comp.toDataURL("image/png") : "";
+    commitDoc((prev) => {
+      const cur = prev.bitmapNotebooks?.[nb.id];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        bitmapNotebooks: {
+          ...(prev.bitmapNotebooks ?? {}),
+          [nb.id]: flattenPageLayers(cur, flatUrl)
+        }
+      };
+    }, "Flatten bitmap layers");
+    invalidateNotebookComposite(nb.id);
+    setEditingBitmapMaskLayerId(null);
+    setStatusMessage("Flattened visible bitmap layers");
+  }, [activeBitmapNotebook, commitDoc]);
+
+  const addBitmapLayerMask = useCallback(
+    (layerId: string) => {
+      const nb = activeBitmapNotebook;
+      if (!nb) return;
+      let whiteMaskUrl = "";
+      if (typeof document !== "undefined") {
+        const c = document.createElement("canvas");
+        c.width = nb.pixelWidth;
+        c.height = nb.pixelHeight;
+        const ctx = c.getContext("2d");
+        if (ctx) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, c.width, c.height);
+          whiteMaskUrl = c.toDataURL("image/png");
+        }
+      }
+      commitDoc((prev) => {
+        const cur = prev.bitmapNotebooks?.[nb.id];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          bitmapNotebooks: {
+            ...(prev.bitmapNotebooks ?? {}),
+            [nb.id]: addLayerMask(cur, layerId, whiteMaskUrl)
+          }
+        };
+      }, "Add layer mask");
+      invalidateNotebookComposite(nb.id);
+      setEditingBitmapMaskLayerId(layerId);
+      setStatusMessage("Added layer mask — paint black to hide, white to reveal");
+    },
+    [activeBitmapNotebook, commitDoc]
+  );
+
+  const toggleBitmapLayerMask = useCallback(
+    (layerId: string) => {
+      updateActiveBitmapNotebook((nb) => toggleLayerMask(nb, layerId), "Toggled layer mask");
+    },
+    [updateActiveBitmapNotebook]
+  );
+
+  const deleteBitmapLayerMask = useCallback(
+    (layerId: string) => {
+      setEditingBitmapMaskLayerId((cur) => (cur === layerId ? null : cur));
+      updateActiveBitmapNotebook((nb) => deleteLayerMask(nb, layerId), "Deleted layer mask");
+    },
+    [updateActiveBitmapNotebook]
+  );
+
+  const flipActiveBitmapLayer = useCallback(
+    async (axis: "horizontal" | "vertical") => {
+      const nb = activeBitmapNotebook;
+      if (!nb) return;
+      const layer = getActiveLayer(nb);
+      if (layer.locked) {
+        setStatusMessage(`Layer "${layer.name}" is locked`);
+        return;
+      }
+      const work = await loadLayerToCanvas(nb, layer);
+      const wctx = work.getContext("2d");
+      if (!wctx) return;
+      const img = wctx.getImageData(0, 0, work.width, work.height);
+      const flipped = flipLayerRgba(img.data, work.width, work.height, axis);
+      wctx.putImageData(new ImageData(new Uint8ClampedArray(flipped), work.width, work.height), 0, 0);
+      commitBitmapLayerImage(
+        nb.id,
+        layer.id,
+        work.toDataURL("image/png"),
+        axis === "horizontal" ? "Flipped layer horizontally" : "Flipped layer vertically"
+      );
+    },
+    [activeBitmapNotebook, commitBitmapLayerImage]
+  );
+
+  const alignActiveBitmapLayer = useCallback(
+    async (op: "left" | "centerH" | "right" | "top" | "centerV" | "bottom") => {
+      const nb = activeBitmapNotebook;
+      if (!nb) return;
+      const layer = getActiveLayer(nb);
+      if (layer.locked) {
+        setStatusMessage(`Layer "${layer.name}" is locked`);
+        return;
+      }
+      const work = await loadLayerToCanvas(nb, layer);
+      const wctx = work.getContext("2d");
+      if (!wctx) return;
+      const activeMask =
+        bitmapSelection &&
+        bitmapSelection.bounds &&
+        bitmapSelection.width === nb.pixelWidth &&
+        bitmapSelection.height === nb.pixelHeight
+          ? bitmapSelection
+          : null;
+      const bounds = activeMask ? activeMask.bounds : computeLayerNonTransparentBounds(work);
+      if (!bounds) {
+        setStatusMessage("Nothing to align on the active raster layer");
+        return;
+      }
+      const { dx, dy } = computeBitmapAlignDelta(bounds, nb.pixelWidth, nb.pixelHeight, op);
+      if (dx === 0 && dy === 0) return;
+      const img = wctx.getImageData(0, 0, work.width, work.height);
+      let nextData: Uint8ClampedArray;
+      if (activeMask) {
+        const lifted = extractSelectedPixels(img.data, work.width, work.height, activeMask);
+        nextData = compositeFloatingPixels(lifted.remaining, lifted.floating, work.width, work.height, dx, dy);
+        const shiftedMask = translateSelectionMask(activeMask, dx, dy);
+        setBitmapSelection(shiftedMask.bounds ? shiftedMask : null);
+      } else {
+        nextData = translateLayerRgba(img.data, work.width, work.height, dx, dy);
+      }
+      wctx.putImageData(new ImageData(new Uint8ClampedArray(nextData), work.width, work.height), 0, 0);
+      commitBitmapLayerImage(nb.id, layer.id, work.toDataURL("image/png"), `Aligned bitmap layer (${op})`);
+    },
+    [activeBitmapNotebook, bitmapSelection, commitBitmapLayerImage]
+  );
+
+  const applyBitmapAdjustments = useCallback(
+    async (params: BitmapAdjustmentParams) => {
+      const nb = activeBitmapNotebook;
+      if (!nb) return;
+      const layer = getActiveLayer(nb);
+      if (layer.locked) {
+        setStatusMessage(`Layer "${layer.name}" is locked`);
+        return;
+      }
+      const work = await loadLayerToCanvas(nb, layer);
+      const wctx = work.getContext("2d");
+      if (!wctx) return;
+      const img = wctx.getImageData(0, 0, work.width, work.height);
+      const adjusted = applyBitmapAdjustmentsToRgba(img.data, work.width, work.height, params, bitmapSelection);
+      wctx.putImageData(new ImageData(new Uint8ClampedArray(adjusted), work.width, work.height), 0, 0);
+      commitBitmapLayerImage(nb.id, layer.id, work.toDataURL("image/png"), "Applied color/tone adjustments");
+    },
+    [activeBitmapNotebook, bitmapSelection, commitBitmapLayerImage]
+  );
+
+  const cancelBitmapCrop = useCallback(() => {
+    setBitmapCropRect(null);
+  }, []);
+
+  const applyBitmapCrop = useCallback(async () => {
+    const nb = activeBitmapNotebook;
+    const nbPath = activeBitmapNotebookPath;
+    const crop = bitmapCropRect;
+    if (!nb || !nbPath || !crop || crop.width < 2 || crop.height < 2) {
+      setBitmapCropRect(null);
+      return;
+    }
+    const cx = clamp(Math.floor(crop.x), 0, nb.pixelWidth - 1);
+    const cy = clamp(Math.floor(crop.y), 0, nb.pixelHeight - 1);
+    const cw = clamp(Math.round(crop.width), 1, nb.pixelWidth - cx);
+    const ch = clamp(Math.round(crop.height), 1, nb.pixelHeight - cy);
+    const finalCrop: Rect = { x: cx, y: cy, width: cw, height: ch };
+
+    const cropCanvasUrl = async (dataUrl: string, fillWhite = false): Promise<string> => {
+      if (!dataUrl) return "";
+      const src = document.createElement("canvas");
+      src.width = nb.pixelWidth;
+      src.height = nb.pixelHeight;
+      const sctx = src.getContext("2d");
+      if (!sctx) return "";
+      if (fillWhite) {
+        sctx.fillStyle = "#ffffff";
+        sctx.fillRect(0, 0, src.width, src.height);
+      }
+      await new Promise<void>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          sctx.drawImage(img, 0, 0, src.width, src.height);
+          resolve();
+        };
+        img.onerror = () => resolve();
+        img.src = dataUrl;
+      });
+      const dst = document.createElement("canvas");
+      dst.width = cw;
+      dst.height = ch;
+      const dctx = dst.getContext("2d");
+      if (!dctx) return "";
+      dctx.drawImage(src, cx, cy, cw, ch, 0, 0, cw, ch);
+      return dst.toDataURL("image/png");
+    };
+
+    const nextPages = await Promise.all(
+      nb.pages.map(async (page) => ({
+        ...page,
+        layers: await Promise.all(
+          page.layers.map(async (layer) => ({
+            ...layer,
+            imageDataUrl: await cropCanvasUrl(layer.imageDataUrl, false),
+            maskDataUrl: layer.maskDataUrl !== undefined ? await cropCanvasUrl(layer.maskDataUrl, true) : undefined
+          }))
+        )
+      }))
+    );
+
+    const nextNb = {
+      ...nb,
+      pixelWidth: cw,
+      pixelHeight: ch,
+      pages: nextPages
+    };
+    const nextPath = computeCroppedNotebookPath(nbPath, nb, finalCrop);
+
+    commitDoc((prev) => ({
+      ...prev,
+      paths: prev.paths.map((p) => (p.id === nbPath.id ? nextPath : p)),
+      bitmapNotebooks: {
+        ...(prev.bitmapNotebooks ?? {}),
+        [nb.id]: nextNb
+      }
+    }), `Cropped notebook to ${cw}×${ch} px`);
+    invalidateNotebookComposite(nb.id);
+    setBitmapSelection(null);
+    setBitmapCropRect(null);
+    setStatusMessage(`Cropped Bitmap Notebook to ${cw}×${ch} px`);
+  }, [activeBitmapNotebook, activeBitmapNotebookPath, bitmapCropRect, commitDoc]);
 
   const showBitmapHud = useCallback((message: string) => {
     setBitmapHudMessage(message);
@@ -2453,6 +2969,15 @@ export function useEditorStore() {
     enterBitmapNotebook,
     activeBitmapTool,
     setActiveBitmapTool,
+    bitmapForegroundColor,
+    bitmapBackgroundColor,
+    setBitmapForegroundColor,
+    setBitmapBackgroundColor,
+    swapBitmapColors,
+    resetBitmapColors,
+    bitmapTypeSettings,
+    updateBitmapTypeSettings,
+    addBitmapLayerWithImage,
     activeBitmapNotebookId,
     setActiveBitmapNotebookId,
     activeBitmapNotebook,
@@ -2476,6 +3001,7 @@ export function useEditorStore() {
     bitmapHudMessage,
     showBitmapHud,
     createNewBitmapNotebook,
+    flattenVectorsToBitmap,
     importImageAsBitmapNotebook,
     updateActiveBitmapNotebook,
     commitBitmapLayerImage,
@@ -2489,6 +3015,32 @@ export function useEditorStore() {
     reorderBitmapLayer,
     renameBitmapLayer,
     updateBitmapLayer,
+    historyEntries,
+    jumpToHistoryIndex,
+    bitmapMarquee,
+    setBitmapMarquee,
+    bitmapClone,
+    setBitmapClone,
+    bitmapCloneSource,
+    setBitmapCloneSource,
+    bitmapRetouch,
+    setBitmapRetouch,
+    bitmapCropRect,
+    setBitmapCropRect,
+    applyBitmapCrop,
+    cancelBitmapCrop,
+    editingBitmapMaskLayerId,
+    setEditingBitmapMaskLayerId,
+    commitBitmapLayerMask,
+    duplicateBitmapLayer,
+    mergeBitmapLayerDown,
+    flattenBitmapLayers,
+    addBitmapLayerMask,
+    toggleBitmapLayerMask,
+    deleteBitmapLayerMask,
+    flipActiveBitmapLayer,
+    alignActiveBitmapLayer,
+    applyBitmapAdjustments,
     setActiveBitmapLayer
   }), [
     doc,
@@ -2634,6 +3186,7 @@ export function useEditorStore() {
     bitmapHudMessage,
     showBitmapHud,
     createNewBitmapNotebook,
+    flattenVectorsToBitmap,
     importImageAsBitmapNotebook,
     updateActiveBitmapNotebook,
     commitBitmapLayerImage,
@@ -2647,6 +3200,26 @@ export function useEditorStore() {
     reorderBitmapLayer,
     renameBitmapLayer,
     updateBitmapLayer,
+    historyEntries,
+    jumpToHistoryIndex,
+    bitmapMarquee,
+    bitmapClone,
+    bitmapCloneSource,
+    bitmapRetouch,
+    bitmapCropRect,
+    applyBitmapCrop,
+    cancelBitmapCrop,
+    editingBitmapMaskLayerId,
+    commitBitmapLayerMask,
+    duplicateBitmapLayer,
+    mergeBitmapLayerDown,
+    flattenBitmapLayers,
+    addBitmapLayerMask,
+    toggleBitmapLayerMask,
+    deleteBitmapLayerMask,
+    flipActiveBitmapLayer,
+    alignActiveBitmapLayer,
+    applyBitmapAdjustments,
     setActiveBitmapLayer
   ]);
 }

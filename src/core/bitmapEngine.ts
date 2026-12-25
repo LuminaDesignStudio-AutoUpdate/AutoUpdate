@@ -77,6 +77,9 @@ export interface CreateBitmapNotebookOptions {
   initialImageDataUrl?: string;
 }
 
+/** Default resolution for new Bitmap Notebooks when no DPI is supplied. */
+export const DEFAULT_BITMAP_DPI = 100;
+
 export function createBitmapNotebook(opts: CreateBitmapNotebookOptions): BitmapNotebook {
   const page = createBlankBitmapPage("Page 1", opts.initialImageDataUrl ?? "");
   return {
@@ -84,7 +87,7 @@ export function createBitmapNotebook(opts: CreateBitmapNotebookOptions): BitmapN
     name: opts.name?.trim() || "Bitmap Notebook",
     pixelWidth: Math.max(1, Math.round(opts.pixelWidth)),
     pixelHeight: Math.max(1, Math.round(opts.pixelHeight)),
-    dpi: opts.dpi ?? 300,
+    dpi: opts.dpi ?? DEFAULT_BITMAP_DPI,
     activePageId: page.id,
     activeLayerId: page.layers[0].id,
     pages: [page]
@@ -285,7 +288,12 @@ export function renamePageLayer(notebook: BitmapNotebook, layerId: string, name:
 export function updatePageLayer(
   notebook: BitmapNotebook,
   layerId: string,
-  patch: Partial<Pick<BitmapLayer, "visible" | "locked" | "opacity" | "blendMode" | "imageDataUrl" | "name">>
+  patch: Partial<
+    Pick<
+      BitmapLayer,
+      "visible" | "locked" | "opacity" | "blendMode" | "imageDataUrl" | "name" | "maskDataUrl" | "maskEnabled"
+    >
+  >
 ): BitmapNotebook {
   return mapActivePage(notebook, (p) => ({
     ...p,
@@ -1443,7 +1451,14 @@ function blendChannel(src: number, dst: number, mode: BitmapBlendMode): number {
  * and blend modes (Normal, Multiply, Screen, Overlay).
  */
 export function compositePageLayers(
-  layers: { data: Uint8ClampedArray; visible: boolean; opacity: number; blendMode: BitmapBlendMode }[],
+  layers: {
+    data: Uint8ClampedArray;
+    visible: boolean;
+    opacity: number;
+    blendMode: BitmapBlendMode;
+    maskData?: Uint8ClampedArray;
+    maskEnabled?: boolean;
+  }[],
   width: number,
   height: number
 ): Uint8ClampedArray {
@@ -1455,10 +1470,18 @@ export function compositePageLayers(
     const op = clamp(layer.opacity, 0, 1);
     const src = layer.data;
     const mode = layer.blendMode;
+    const useMask = Boolean(layer.maskData && layer.maskEnabled !== false && layer.maskData.length >= pixelCount * 4);
+    const mask = useMask ? layer.maskData! : null;
 
     for (let p = 0; p < pixelCount; p++) {
       const i = p * 4;
-      const sa = (src[i + 3] / 255) * op;
+      let maskAlpha = 1;
+      if (mask) {
+        // Grayscale luminance (white=1 reveal, black=0 hide)
+        maskAlpha = (0.299 * mask[i] + 0.587 * mask[i + 1] + 0.114 * mask[i + 2]) / 255;
+        if (maskAlpha <= 0) continue;
+      }
+      const sa = (src[i + 3] / 255) * op * maskAlpha;
       if (sa <= 0) continue;
 
       const sr = src[i] / 255;
@@ -1517,6 +1540,8 @@ interface LiveLayerOverride {
   pageId: string;
   layerId: string;
   canvas: HTMLCanvasElement;
+  /** When true, this live canvas overrides the layer's mask instead of its color pixels. */
+  isMask?: boolean;
 }
 
 const imageCache = new Map<string, DecodedImageEntry>();
@@ -1586,7 +1611,10 @@ function computePageSignature(nb: BitmapNotebook, page: BitmapPage): string {
       l.opacity.toFixed(3),
       l.blendMode,
       String(l.imageDataUrl.length),
-      l.imageDataUrl.slice(-24)
+      l.imageDataUrl.slice(-24),
+      l.maskEnabled === false ? "M0" : "M1",
+      String(l.maskDataUrl?.length ?? 0),
+      (l.maskDataUrl ?? "").slice(-16)
     );
   }
   if (liveOverride && liveOverride.notebookId === nb.id && liveOverride.pageId === page.id) {
@@ -1623,16 +1651,68 @@ export function getNotebookCompositeCanvas(notebook: BitmapNotebook): HTMLCanvas
   if (page.visible) {
     for (const layer of page.layers) {
       if (!layer.visible || layer.opacity <= 0) continue;
-      ctx.save();
-      ctx.globalAlpha = clamp(layer.opacity, 0, 1);
-      ctx.globalCompositeOperation = layer.blendMode;
-      if (
+      const isLiveColor = Boolean(
         liveOverride &&
+        !liveOverride.isMask &&
         liveOverride.notebookId === notebook.id &&
         liveOverride.pageId === page.id &&
         liveOverride.layerId === layer.id
-      ) {
-        ctx.drawImage(liveOverride.canvas, 0, 0);
+      );
+      const isLiveMask = Boolean(
+        liveOverride &&
+        liveOverride.isMask &&
+        liveOverride.notebookId === notebook.id &&
+        liveOverride.pageId === page.id &&
+        liveOverride.layerId === layer.id
+      );
+      const hasActiveMask = Boolean((layer.maskDataUrl || isLiveMask) && layer.maskEnabled !== false);
+
+      ctx.save();
+      ctx.globalAlpha = clamp(layer.opacity, 0, 1);
+      ctx.globalCompositeOperation = layer.blendMode;
+
+      if (hasActiveMask) {
+        // Composite layer into a temporary canvas and multiply its alpha by the mask's luminance.
+        const tmp = document.createElement("canvas");
+        tmp.width = canvas.width;
+        tmp.height = canvas.height;
+        const tctx = tmp.getContext("2d");
+        if (tctx) {
+          if (isLiveColor) {
+            tctx.drawImage(liveOverride!.canvas, 0, 0);
+          } else if (layer.imageDataUrl) {
+            const img = getOrLoadImage(layer.imageDataUrl);
+            if (img) tctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          }
+          const maskCanvas = document.createElement("canvas");
+          maskCanvas.width = canvas.width;
+          maskCanvas.height = canvas.height;
+          const mctx = maskCanvas.getContext("2d");
+          if (mctx) {
+            if (isLiveMask) {
+              mctx.drawImage(liveOverride!.canvas, 0, 0, canvas.width, canvas.height);
+            } else if (layer.maskDataUrl) {
+              const mImg = getOrLoadImage(layer.maskDataUrl);
+              if (mImg) mctx.drawImage(mImg, 0, 0, canvas.width, canvas.height);
+              else {
+                mctx.fillStyle = "#ffffff";
+                mctx.fillRect(0, 0, canvas.width, canvas.height);
+              }
+            }
+            const lData = tctx.getImageData(0, 0, canvas.width, canvas.height);
+            const mData = mctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            const ld = lData.data;
+            for (let i = 0; i < ld.length; i += 4) {
+              if (ld[i + 3] === 0) continue;
+              const lum = (0.299 * mData[i] + 0.587 * mData[i + 1] + 0.114 * mData[i + 2]) / 255;
+              ld[i + 3] = Math.round(ld[i + 3] * lum);
+            }
+            tctx.putImageData(lData, 0, 0);
+          }
+          ctx.drawImage(tmp, 0, 0);
+        }
+      } else if (isLiveColor) {
+        ctx.drawImage(liveOverride!.canvas, 0, 0);
       } else if (layer.imageDataUrl) {
         const img = getOrLoadImage(layer.imageDataUrl);
         if (img) {
@@ -1704,4 +1784,887 @@ export function getNotebookCompositeDataUrl(notebook: BitmapNotebook): string {
     }
   }
   return "";
+}
+
+// ===========================================================================
+// Bitmap Type tool: rasterize text into a new layer
+// ===========================================================================
+
+export interface BitmapTextStyle {
+  fontFamilyCss: string;
+  /** Font size in notebook pixels. */
+  fontSizePx: number;
+  fontWeight: "normal" | "bold";
+  fontStyle: "normal" | "italic";
+  align: "left" | "center" | "right";
+  color: string;
+  lineHeight?: number;
+}
+
+/** Layer name for committed bitmap text: "Text: <first 20 chars>". */
+export function bitmapTextLayerName(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const snippet = Array.from(flat).slice(0, 20).join("");
+  return `Text: ${snippet || "Text"}`;
+}
+
+/**
+ * Convert a point size to notebook pixels.
+ * 1 pt = 96/72 document px; scaled by the notebook's pixel density relative to its
+ * on-artboard width (notebookPixelWidth / notebookWorldWidth).
+ */
+export function bitmapTextPixelSize(
+  fontSizePt: number,
+  notebookPixelWidth: number,
+  notebookWorldWidth: number
+): number {
+  const docPx = Math.max(1, fontSizePt) * (96 / 72);
+  const ratio =
+    notebookWorldWidth > 0 && notebookPixelWidth > 0 ? notebookPixelWidth / notebookWorldWidth : 1;
+  return Math.max(1, docPx * ratio);
+}
+
+/** World-space width of a notebook's placed frame (length of its top edge). */
+export function notebookWorldWidth(path: VectorPath): number {
+  const { u } = getNotebookAffine(path);
+  return Math.hypot(u.x, u.y);
+}
+
+/**
+ * Draw multi-line text onto a fresh transparent layer canvas at notebook pixel resolution.
+ * (x, y) is the anchor: left edge for left align, center for center, right edge for right align;
+ * y is the top of the first line.
+ */
+export function renderBitmapTextToLayer(
+  width: number,
+  height: number,
+  text: string,
+  x: number,
+  y: number,
+  style: BitmapTextStyle
+): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width));
+  canvas.height = Math.max(1, Math.round(height));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return canvas;
+  rasterizeTextOnCanvas(ctx, text, x, y, style);
+  return canvas;
+}
+
+export function rasterizeTextOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  style: BitmapTextStyle
+): void {
+  const size = Math.max(1, style.fontSizePx);
+  const lineHeight = size * (style.lineHeight ?? 1.2);
+  ctx.save();
+  ctx.font = `${style.fontStyle === "italic" ? "italic " : ""}${style.fontWeight === "bold" ? "bold " : ""}${size}px ${style.fontFamilyCss}`;
+  ctx.fillStyle = style.color;
+  ctx.textAlign = style.align;
+  ctx.textBaseline = "top";
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  lines.forEach((line, i) => {
+    if (line.length > 0) ctx.fillText(line, x, y + i * lineHeight);
+  });
+  ctx.restore();
+}
+
+// ===========================================================================
+// Bitmap Move / Manipulate: pixel-space affine transforms
+// ===========================================================================
+
+export interface BitmapAffineTransform {
+  tx: number;
+  ty: number;
+  scaleX: number;
+  scaleY: number;
+  rotationRad: number;
+  pivotX: number;
+  pivotY: number;
+}
+
+export const IDENTITY_BITMAP_TRANSFORM: BitmapAffineTransform = {
+  tx: 0,
+  ty: 0,
+  scaleX: 1,
+  scaleY: 1,
+  rotationRad: 0,
+  pivotX: 0,
+  pivotY: 0
+};
+
+/**
+ * Apply the transform to a point: translate by (tx, ty) after scaling and rotating
+ * around the pivot.
+ *   p' = pivot + R * S * (p - pivot) + (tx, ty)
+ */
+export function transformBitmapPoint(p: Vec2, t: BitmapAffineTransform): Vec2 {
+  const sx = (p.x - t.pivotX) * t.scaleX;
+  const sy = (p.y - t.pivotY) * t.scaleY;
+  const c = Math.cos(t.rotationRad);
+  const sn = Math.sin(t.rotationRad);
+  return {
+    x: t.pivotX + sx * c - sy * sn + t.tx,
+    y: t.pivotY + sx * sn + sy * c + t.ty
+  };
+}
+
+/** Inverse mapping: destination point -> source point. */
+export function inverseTransformBitmapPoint(p: Vec2, t: BitmapAffineTransform): Vec2 {
+  const dx = p.x - t.tx - t.pivotX;
+  const dy = p.y - t.ty - t.pivotY;
+  const c = Math.cos(t.rotationRad);
+  const sn = Math.sin(t.rotationRad);
+  const rx = dx * c + dy * sn;
+  const ry = -dx * sn + dy * c;
+  const sx = Math.abs(t.scaleX) < 1e-9 ? 1e-9 : t.scaleX;
+  const sy = Math.abs(t.scaleY) < 1e-9 ? 1e-9 : t.scaleY;
+  return { x: t.pivotX + rx / sx, y: t.pivotY + ry / sy };
+}
+
+export function isIdentityBitmapTransform(t: BitmapAffineTransform): boolean {
+  return (
+    Math.abs(t.tx) < 1e-6 &&
+    Math.abs(t.ty) < 1e-6 &&
+    Math.abs(t.scaleX - 1) < 1e-6 &&
+    Math.abs(t.scaleY - 1) < 1e-6 &&
+    Math.abs(t.rotationRad) < 1e-9
+  );
+}
+
+/** Tight bounds of non-transparent pixels (alpha > 0), or null if the canvas is empty. */
+export function computeLayerNonTransparentBounds(
+  canvas: HTMLCanvasElement
+): Rect | null {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const { width, height } = canvas;
+  const data = ctx.getImageData(0, 0, width, height).data;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] > 0) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+}
+
+/** Tight bounds of selected pixels in a selection mask, or null if empty. */
+export function computeSelectionMaskBounds(
+  mask: Uint8Array | BitmapSelectionMask,
+  width: number,
+  height: number
+): Rect | null {
+  const data = mask instanceof Uint8Array ? mask : mask.data;
+  return computeMaskBounds(data, width, height);
+}
+
+/**
+ * Draw `srcCanvas` transformed by the affine transform onto a fresh transparent canvas
+ * of targetWidth x targetHeight.
+ */
+export function applyAffineTransformToBitmap(
+  srcCanvas: HTMLCanvasElement,
+  targetWidth: number,
+  targetHeight: number,
+  transform: BitmapAffineTransform
+): HTMLCanvasElement {
+  const out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(targetWidth));
+  out.height = Math.max(1, Math.round(targetHeight));
+  const ctx = out.getContext("2d");
+  if (!ctx) return out;
+  const t = transform;
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.translate(t.tx, t.ty);
+  ctx.translate(t.pivotX, t.pivotY);
+  ctx.rotate(t.rotationRad);
+  ctx.scale(t.scaleX, t.scaleY);
+  ctx.translate(-t.pivotX, -t.pivotY);
+  ctx.drawImage(srcCanvas, 0, 0);
+  ctx.restore();
+  return out;
+}
+
+/**
+ * Transform a selection mask by the same affine transform (inverse mapping with
+ * nearest-neighbour sampling so the mask stays binary).
+ */
+export function transformSelectionMask(
+  mask: BitmapSelectionMask,
+  width: number,
+  height: number,
+  transform: BitmapAffineTransform
+): BitmapSelectionMask {
+  const out = new Uint8Array(width * height);
+  if (!isIdentityBitmapTransform(transform)) {
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const src = inverseTransformBitmapPoint({ x: x + 0.5, y: y + 0.5 }, transform);
+        const sx = Math.floor(src.x);
+        const sy = Math.floor(src.y);
+        if (sx < 0 || sy < 0 || sx >= mask.width || sy >= mask.height) continue;
+        out[y * width + x] = mask.data[sy * mask.width + sx] > 0 ? 255 : 0;
+      }
+    }
+  } else {
+    const w = Math.min(width, mask.width);
+    const h = Math.min(height, mask.height);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) out[y * width + x] = mask.data[y * mask.width + x];
+    }
+  }
+  return { width, height, data: out, bounds: computeMaskBounds(out, width, height) };
+}
+
+export type BitmapManipulateHandle =
+  | "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w"
+  | "rotate"
+  | "inside";
+
+/**
+ * Compute the new transform for a resize-handle drag.
+ * `bounds` is the untransformed box; `start` and `current` are pointer positions in
+ * notebook pixels. Edge handles scale one axis; corner handles scale both.
+ * Shift keeps aspect ratio. Scaling is anchored at the opposite corner/edge.
+ */
+export function computeBitmapResizeTransform(
+  bounds: Rect,
+  handle: BitmapManipulateHandle,
+  start: Vec2,
+  current: Vec2,
+  keepAspect: boolean
+): BitmapAffineTransform {
+  const left = bounds.x;
+  const top = bounds.y;
+  const right = bounds.x + bounds.width;
+  const bottom = bounds.y + bounds.height;
+  const cx = bounds.x + bounds.width / 2;
+  const cy = bounds.y + bounds.height / 2;
+  const isResize = handle !== "rotate" && handle !== "inside";
+  const hasW = isResize && handle.includes("w");
+  const hasE = isResize && handle.includes("e");
+  const hasN = isResize && handle.includes("n");
+  const hasS = isResize && handle.includes("s");
+  const dx = current.x - start.x;
+  const dy = current.y - start.y;
+
+  let pivotX = cx;
+  let pivotY = cy;
+  if (hasW) pivotX = right;
+  if (hasE) pivotX = left;
+  if (hasN) pivotY = bottom;
+  if (hasS) pivotY = top;
+
+  let scaleX = 1;
+  let scaleY = 1;
+  const minScale = 0.01;
+  if ((hasW || hasE) && bounds.width > 0) {
+    const anchorToHandle = hasE ? bounds.width : -bounds.width;
+    scaleX = (anchorToHandle + dx) / anchorToHandle;
+  }
+  if ((hasN || hasS) && bounds.height > 0) {
+    const anchorToHandle = hasS ? bounds.height : -bounds.height;
+    scaleY = (anchorToHandle + dy) / anchorToHandle;
+  }
+  if (keepAspect) {
+    if ((hasW || hasE) && (hasN || hasS)) {
+      const s = Math.abs(scaleX - 1) >= Math.abs(scaleY - 1) ? scaleX : scaleY;
+      scaleX = s;
+      scaleY = s;
+    } else if (hasW || hasE) {
+      scaleY = scaleX;
+      pivotY = cy;
+    } else if (hasN || hasS) {
+      scaleX = scaleY;
+      pivotX = cx;
+    }
+  }
+  if (Math.abs(scaleX) < minScale) scaleX = scaleX < 0 ? -minScale : minScale;
+  if (Math.abs(scaleY) < minScale) scaleY = scaleY < 0 ? -minScale : minScale;
+  return { tx: 0, ty: 0, scaleX, scaleY, rotationRad: 0, pivotX, pivotY };
+}
+
+/** Rotation angle from pivot to pointer, optionally snapped to 15° increments. */
+export function computeRotationAngle(
+  pivot: Vec2,
+  start: Vec2,
+  current: Vec2,
+  snap15: boolean
+): number {
+  const a0 = Math.atan2(start.y - pivot.y, start.x - pivot.x);
+  const a1 = Math.atan2(current.y - pivot.y, current.x - pivot.x);
+  let delta = a1 - a0;
+  if (snap15) {
+    const step = Math.PI / 12;
+    delta = Math.round(delta / step) * step;
+  }
+  return delta;
+}
+
+/** Whether bitmap transform handles should be drawn for the current studio/tool state. */
+export function shouldShowBitmapTransformHandles(
+  studioMode: string | undefined,
+  bitmapTool: string | undefined
+): boolean {
+  return studioMode === "bitmap" && bitmapTool === "bitmap-move";
+}
+
+/** Whether the vector Select bounding box / handles may be drawn. */
+export function shouldShowVectorSelectionHandles(studioMode: string | undefined): boolean {
+  return studioMode !== "bitmap";
+}
+
+
+// ===========================================================================
+// Proposal 7: Marquee + Feather, Retouch Tools, Layer Ops & Masks, Crop, Align
+// ===========================================================================
+
+/** Load a layer's mask PNG into an editable canvas (defaults to solid white = fully revealed). */
+export async function loadLayerMaskToCanvas(
+  notebook: BitmapNotebook,
+  layer: BitmapLayer
+): Promise<HTMLCanvasElement> {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, notebook.pixelWidth);
+  canvas.height = Math.max(1, notebook.pixelHeight);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return canvas;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!layer.maskDataUrl) return canvas;
+
+  const existing = imageCache.get(layer.maskDataUrl);
+  if (existing && existing.loaded) {
+    ctx.drawImage(existing.img, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  await new Promise<void>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      imageCache.set(layer.maskDataUrl!, { img, loaded: true });
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve();
+    };
+    img.onerror = () => resolve();
+    img.src = layer.maskDataUrl!;
+  });
+  return canvas;
+}
+
+/** Create a rectangular pixel selection mask (0 or 255). */
+export function createRectSelectionMask(width: number, height: number, rect: Rect): BitmapSelectionMask {
+  const data = new Uint8Array(width * height);
+  const x0 = Math.max(0, Math.floor(rect.x));
+  const y0 = Math.max(0, Math.floor(rect.y));
+  const x1 = Math.min(width, Math.ceil(rect.x + rect.width));
+  const y1 = Math.min(height, Math.ceil(rect.y + rect.height));
+  for (let y = y0; y < y1; y++) {
+    const row = y * width;
+    for (let x = x0; x < x1; x++) {
+      data[row + x] = 255;
+    }
+  }
+  return { width, height, data, bounds: computeMaskBounds(data, width, height) };
+}
+
+/** Create an elliptical pixel selection mask (0 or 255). */
+export function createEllipseSelectionMask(width: number, height: number, rect: Rect): BitmapSelectionMask {
+  const data = new Uint8Array(width * height);
+  if (rect.width <= 0 || rect.height <= 0) {
+    return { width, height, data, bounds: null };
+  }
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  const rx = rect.width / 2;
+  const ry = rect.height / 2;
+  const x0 = Math.max(0, Math.floor(rect.x));
+  const y0 = Math.max(0, Math.floor(rect.y));
+  const x1 = Math.min(width, Math.ceil(rect.x + rect.width));
+  const y1 = Math.min(height, Math.ceil(rect.y + rect.height));
+  for (let y = y0; y < y1; y++) {
+    const dy = (y + 0.5 - cy) / ry;
+    const dy2 = dy * dy;
+    const row = y * width;
+    for (let x = x0; x < x1; x++) {
+      const dx = (x + 0.5 - cx) / rx;
+      if (dx * dx + dy2 <= 1) {
+        data[row + x] = 255;
+      }
+    }
+  }
+  return { width, height, data, bounds: computeMaskBounds(data, width, height) };
+}
+
+/**
+ * Feather a selection mask with a fast separable box blur (3 passes approximates Gaussian).
+ * radiusPx is clamped to 0..40. Returns a new BitmapSelectionMask.
+ */
+export function featherSelectionMask(mask: BitmapSelectionMask, radiusPx: number): BitmapSelectionMask {
+  const r = Math.round(clamp(radiusPx, 0, 40));
+  if (r <= 0 || !mask.bounds) {
+    return {
+      width: mask.width,
+      height: mask.height,
+      data: new Uint8Array(mask.data),
+      bounds: mask.bounds ? { ...mask.bounds } : null
+    };
+  }
+  const { width, height } = mask;
+  let cur = new Float32Array(mask.data.length);
+  for (let i = 0; i < mask.data.length; i++) cur[i] = mask.data[i];
+  const tmp = new Float32Array(mask.data.length);
+  const boxR = Math.max(1, Math.round(r * 0.6));
+  const win = boxR * 2 + 1;
+
+  for (let pass = 0; pass < 3; pass++) {
+    // Horizontal pass
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      let sum = 0;
+      for (let k = -boxR; k <= boxR; k++) {
+        sum += cur[row + clamp(k, 0, width - 1)];
+      }
+      for (let x = 0; x < width; x++) {
+        tmp[row + x] = sum / win;
+        const addX = clamp(x + boxR + 1, 0, width - 1);
+        const subX = clamp(x - boxR, 0, width - 1);
+        sum += cur[row + addX] - cur[row + subX];
+      }
+    }
+    // Vertical pass
+    for (let x = 0; x < width; x++) {
+      let sum = 0;
+      for (let k = -boxR; k <= boxR; k++) {
+        sum += tmp[clamp(k, 0, height - 1) * width + x];
+      }
+      for (let y = 0; y < height; y++) {
+        cur[y * width + x] = sum / win;
+        const addY = clamp(y + boxR + 1, 0, height - 1);
+        const subY = clamp(y - boxR, 0, height - 1);
+        sum += tmp[addY * width + x] - tmp[subY * width + x];
+      }
+    }
+  }
+
+  const out = new Uint8Array(mask.data.length);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = clamp(Math.round(cur[i]), 0, 255);
+  }
+  return { width, height, data: out, bounds: computeMaskBounds(out, width, height) };
+}
+
+/** Soft circular brush falloff weight 0..1 at distance d from center. */
+function brushFalloff(d: number, radius: number, hardness: number): number {
+  if (d > radius) return 0;
+  const h = clamp(hardness, 0.05, 1);
+  const inner = radius * h;
+  if (d <= inner || radius <= inner) return 1;
+  const t = (d - inner) / (radius - inner);
+  return 1 - t * t * (3 - 2 * t);
+}
+
+/** Clone Stamp dab: copy pixels from src around (srcX, srcY) into dst around (dstX, dstY). */
+export function stampCloneDab(
+  dst: Uint8ClampedArray,
+  src: Uint8ClampedArray,
+  width: number,
+  height: number,
+  dstX: number,
+  dstY: number,
+  srcX: number,
+  srcY: number,
+  opts: { radius: number; hardness: number; opacity: number; selectionMask?: BitmapSelectionMask | null }
+): void {
+  const rad = Math.max(1, opts.radius);
+  const rInt = Math.ceil(rad);
+  const x0 = Math.max(0, Math.floor(dstX - rInt));
+  const y0 = Math.max(0, Math.floor(dstY - rInt));
+  const x1 = Math.min(width - 1, Math.ceil(dstX + rInt));
+  const y1 = Math.min(height - 1, Math.ceil(dstY + rInt));
+  const mask =
+    opts.selectionMask && opts.selectionMask.bounds && opts.selectionMask.width === width && opts.selectionMask.height === height
+      ? opts.selectionMask.data
+      : null;
+
+  for (let y = y0; y <= y1; y++) {
+    const dy = y - dstY;
+    const sy = Math.round(srcY + dy);
+    if (sy < 0 || sy >= height) continue;
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - dstX;
+      const sx = Math.round(srcX + dx);
+      if (sx < 0 || sx >= width) continue;
+      const w = brushFalloff(Math.hypot(dx, dy), rad, opts.hardness) * clamp(opts.opacity, 0, 1);
+      if (w <= 0) continue;
+      const pIdx = y * width + x;
+      const mw = mask ? mask[pIdx] / 255 : 1;
+      const alpha = w * mw;
+      if (alpha <= 0) continue;
+
+      const di = pIdx * 4;
+      const si = (sy * width + sx) * 4;
+      const sa = (src[si + 3] / 255) * alpha;
+      if (sa <= 0) continue;
+      const da = dst[di + 3] / 255;
+      const outA = sa + da * (1 - sa);
+      if (outA <= 0) continue;
+      dst[di] = Math.round((src[si] * sa + dst[di] * da * (1 - sa)) / outA);
+      dst[di + 1] = Math.round((src[si + 1] * sa + dst[di + 1] * da * (1 - sa)) / outA);
+      dst[di + 2] = Math.round((src[si + 2] * sa + dst[di + 2] * da * (1 - sa)) / outA);
+      dst[di + 3] = Math.round(outA * 255);
+    }
+  }
+}
+
+/**
+ * Healing Brush dab: transfers high-frequency texture from src around (srcX, srcY)
+ * while matching the local average color/luminance tone of dst around (dstX, dstY).
+ */
+export function stampHealDab(
+  dst: Uint8ClampedArray,
+  src: Uint8ClampedArray,
+  width: number,
+  height: number,
+  dstX: number,
+  dstY: number,
+  srcX: number,
+  srcY: number,
+  opts: { radius: number; hardness: number; opacity: number; selectionMask?: BitmapSelectionMask | null }
+): void {
+  const rad = Math.max(1, opts.radius);
+  const rInt = Math.ceil(rad);
+  const x0 = Math.max(0, Math.floor(dstX - rInt));
+  const y0 = Math.max(0, Math.floor(dstY - rInt));
+  const x1 = Math.min(width - 1, Math.ceil(dstX + rInt));
+  const y1 = Math.min(height - 1, Math.ceil(dstY + rInt));
+  const mask =
+    opts.selectionMask && opts.selectionMask.bounds && opts.selectionMask.width === width && opts.selectionMask.height === height
+      ? opts.selectionMask.data
+      : null;
+
+  // Compute local mean RGB of source patch and destination patch
+  let srSum = 0, sgSum = 0, sbSum = 0, sCnt = 0;
+  let drSum = 0, dgSum = 0, dbSum = 0, dCnt = 0;
+  for (let y = y0; y <= y1; y++) {
+    const sy = Math.round(srcY + (y - dstY));
+    for (let x = x0; x <= x1; x++) {
+      if (Math.hypot(x - dstX, y - dstY) > rad) continue;
+      const di = (y * width + x) * 4;
+      if (dst[di + 3] > 0) {
+        drSum += dst[di]; dgSum += dst[di + 1]; dbSum += dst[di + 2]; dCnt++;
+      }
+      if (sy >= 0 && sy < height) {
+        const sx = Math.round(srcX + (x - dstX));
+        if (sx >= 0 && sx < width) {
+          const si = (sy * width + sx) * 4;
+          if (src[si + 3] > 0) {
+            srSum += src[si]; sgSum += src[si + 1]; sbSum += src[si + 2]; sCnt++;
+          }
+        }
+      }
+    }
+  }
+  if (sCnt === 0) return;
+  const sMeanR = srSum / sCnt, sMeanG = sgSum / sCnt, sMeanB = sbSum / sCnt;
+  const dMeanR = dCnt > 0 ? drSum / dCnt : sMeanR;
+  const dMeanG = dCnt > 0 ? dgSum / dCnt : sMeanG;
+  const dMeanB = dCnt > 0 ? dbSum / dCnt : sMeanB;
+  const toneShiftR = dMeanR - sMeanR;
+  const toneShiftG = dMeanG - sMeanG;
+  const toneShiftB = dMeanB - sMeanB;
+
+  for (let y = y0; y <= y1; y++) {
+    const dy = y - dstY;
+    const sy = Math.round(srcY + dy);
+    if (sy < 0 || sy >= height) continue;
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - dstX;
+      const sx = Math.round(srcX + dx);
+      if (sx < 0 || sx >= width) continue;
+      const w = brushFalloff(Math.hypot(dx, dy), rad, opts.hardness) * clamp(opts.opacity, 0, 1);
+      if (w <= 0) continue;
+      const pIdx = y * width + x;
+      const mw = mask ? mask[pIdx] / 255 : 1;
+      const alpha = w * mw;
+      if (alpha <= 0) continue;
+
+      const di = pIdx * 4;
+      const si = (sy * width + sx) * 4;
+      if (src[si + 3] === 0) continue;
+      const hr = clamp(Math.round(src[si] + toneShiftR), 0, 255);
+      const hg = clamp(Math.round(src[si + 1] + toneShiftG), 0, 255);
+      const hb = clamp(Math.round(src[si + 2] + toneShiftB), 0, 255);
+      const sa = (src[si + 3] / 255) * alpha;
+      const da = dst[di + 3] / 255;
+      const outA = sa + da * (1 - sa);
+      if (outA <= 0) continue;
+      dst[di] = Math.round((hr * sa + dst[di] * da * (1 - sa)) / outA);
+      dst[di + 1] = Math.round((hg * sa + dst[di + 1] * da * (1 - sa)) / outA);
+      dst[di + 2] = Math.round((hb * sa + dst[di + 2] * da * (1 - sa)) / outA);
+      dst[di + 3] = Math.round(outA * 255);
+    }
+  }
+}
+
+/** Retouch dab: Smudge, Blur, Sharpen, Dodge (lighten), or Burn (darken). */
+export function applyRetouchDab(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+  prevX: number,
+  prevY: number,
+  mode: "smudge" | "blur" | "sharpen" | "dodge" | "burn",
+  opts: { radius: number; hardness: number; strength: number; selectionMask?: BitmapSelectionMask | null }
+): void {
+  const rad = Math.max(1, opts.radius);
+  const rInt = Math.ceil(rad);
+  const x0 = Math.max(0, Math.floor(x - rInt));
+  const y0 = Math.max(0, Math.floor(y - rInt));
+  const x1 = Math.min(width - 1, Math.ceil(x + rInt));
+  const y1 = Math.min(height - 1, Math.ceil(y + rInt));
+  const strength = clamp(opts.strength, 0.05, 1);
+  const mask =
+    opts.selectionMask && opts.selectionMask.bounds && opts.selectionMask.width === width && opts.selectionMask.height === height
+      ? opts.selectionMask.data
+      : null;
+
+  // Snapshot the affected neighborhood so filters don't feed back into themselves mid-dab
+  const snapW = x1 - x0 + 3;
+  const snapH = y1 - y0 + 3;
+  const snap = new Uint8ClampedArray(snapW * snapH * 4);
+  for (let sy = 0; sy < snapH; sy++) {
+    const py = clamp(y0 - 1 + sy, 0, height - 1);
+    for (let sx = 0; sx < snapW; sx++) {
+      const px = clamp(x0 - 1 + sx, 0, width - 1);
+      const si = (py * width + px) * 4;
+      const ti = (sy * snapW + sx) * 4;
+      snap[ti] = data[si];
+      snap[ti + 1] = data[si + 1];
+      snap[ti + 2] = data[si + 2];
+      snap[ti + 3] = data[si + 3];
+    }
+  }
+
+  const moveDx = prevX - x;
+  const moveDy = prevY - y;
+
+  for (let py = y0; py <= y1; py++) {
+    for (let px = x0; px <= x1; px++) {
+      const w = brushFalloff(Math.hypot(px - x, py - y), rad, opts.hardness) * strength;
+      if (w <= 0) continue;
+      const pIdx = py * width + px;
+      const mw = mask ? mask[pIdx] / 255 : 1;
+      const eff = w * mw;
+      if (eff <= 0) continue;
+      const di = pIdx * 4;
+
+      if (mode === "smudge") {
+        const sx = clamp(Math.round(px + moveDx), 0, width - 1);
+        const sy = clamp(Math.round(py + moveDy), 0, height - 1);
+        const si = (sy * width + sx) * 4;
+        if (data[si + 3] === 0 && data[di + 3] === 0) continue;
+        data[di] = Math.round(data[di] + (data[si] - data[di]) * eff);
+        data[di + 1] = Math.round(data[di + 1] + (data[si + 1] - data[di + 1]) * eff);
+        data[di + 2] = Math.round(data[di + 2] + (data[si + 2] - data[di + 2]) * eff);
+        data[di + 3] = Math.round(data[di + 3] + (data[si + 3] - data[di + 3]) * eff);
+      } else if (mode === "blur" || mode === "sharpen") {
+        if (data[di + 3] === 0) continue;
+        const lx = px - (x0 - 1);
+        const ly = py - (y0 - 1);
+        let rSum = 0, gSum = 0, bSum = 0;
+        for (let ky = -1; ky <= 1; ky++) {
+          for (let kx = -1; kx <= 1; kx++) {
+            const ti = ((ly + ky) * snapW + (lx + kx)) * 4;
+            rSum += snap[ti];
+            gSum += snap[ti + 1];
+            bSum += snap[ti + 2];
+          }
+        }
+        const avgR = rSum / 9, avgG = gSum / 9, avgB = bSum / 9;
+        const ci = (ly * snapW + lx) * 4;
+        if (mode === "blur") {
+          data[di] = Math.round(snap[ci] + (avgR - snap[ci]) * eff);
+          data[di + 1] = Math.round(snap[ci + 1] + (avgG - snap[ci + 1]) * eff);
+          data[di + 2] = Math.round(snap[ci + 2] + (avgB - snap[ci + 2]) * eff);
+        } else {
+          // Unsharp mask: center + amount * (center - blur)
+          data[di] = clamp(Math.round(snap[ci] + (snap[ci] - avgR) * eff * 1.5), 0, 255);
+          data[di + 1] = clamp(Math.round(snap[ci + 1] + (snap[ci + 1] - avgG) * eff * 1.5), 0, 255);
+          data[di + 2] = clamp(Math.round(snap[ci + 2] + (snap[ci + 2] - avgB) * eff * 1.5), 0, 255);
+        }
+      } else if (mode === "dodge") {
+        if (data[di + 3] === 0) continue;
+        const boost = 1 + eff * 0.35;
+        data[di] = clamp(Math.round(data[di] * boost + eff * 10), 0, 255);
+        data[di + 1] = clamp(Math.round(data[di + 1] * boost + eff * 10), 0, 255);
+        data[di + 2] = clamp(Math.round(data[di + 2] * boost + eff * 10), 0, 255);
+      } else if (mode === "burn") {
+        if (data[di + 3] === 0) continue;
+        const dim = Math.max(0.1, 1 - eff * 0.35);
+        data[di] = clamp(Math.round(data[di] * dim), 0, 255);
+        data[di + 1] = clamp(Math.round(data[di + 1] * dim), 0, 255);
+        data[di + 2] = clamp(Math.round(data[di + 2] * dim), 0, 255);
+      }
+    }
+  }
+}
+
+/** Duplicate a layer in the active page right above the original and select it. */
+export function duplicatePageLayer(notebook: BitmapNotebook, layerId: string): BitmapNotebook {
+  const page = getActivePage(notebook);
+  const idx = page.layers.findIndex((l) => l.id === layerId);
+  if (idx < 0) return notebook;
+  const src = page.layers[idx];
+  const copy: BitmapLayer = {
+    ...src,
+    id: uid("bml"),
+    name: `${src.name} Copy`
+  };
+  const layers = [...page.layers];
+  layers.splice(idx + 1, 0, copy);
+  const nextNb = mapActivePage(notebook, (p) => ({ ...p, layers }));
+  return { ...nextNb, activeLayerId: copy.id };
+}
+
+/** Merge layerId down into the layer immediately below it using the pre-composited mergedDataUrl. */
+export function mergePageLayerDown(
+  notebook: BitmapNotebook,
+  layerId: string,
+  mergedDataUrl: string
+): BitmapNotebook {
+  const page = getActivePage(notebook);
+  const idx = page.layers.findIndex((l) => l.id === layerId);
+  if (idx <= 0) return notebook;
+  const lower = page.layers[idx - 1];
+  const mergedLayer: BitmapLayer = {
+    ...lower,
+    opacity: 1,
+    blendMode: "source-over",
+    imageDataUrl: mergedDataUrl,
+    maskDataUrl: undefined,
+    maskEnabled: undefined
+  };
+  const layers = page.layers
+    .filter((_, i) => i !== idx)
+    .map((l) => (l.id === lower.id ? mergedLayer : l));
+  const nextNb = mapActivePage(notebook, (p) => ({ ...p, layers }));
+  return { ...nextNb, activeLayerId: lower.id };
+}
+
+/** Flatten all visible layers of the active page into a single layer (hidden layers are removed). */
+export function flattenPageLayers(notebook: BitmapNotebook, flattenedDataUrl: string): BitmapNotebook {
+  const flatLayer = createBlankBitmapLayer("Flattened Layer", flattenedDataUrl);
+  const nextNb = mapActivePage(notebook, (p) => ({ ...p, layers: [flatLayer] }));
+  return { ...nextNb, activeLayerId: flatLayer.id };
+}
+
+/** Add a non-destructive grayscale mask to a layer (defaults to white = fully revealed). */
+export function addLayerMask(notebook: BitmapNotebook, layerId: string, maskDataUrl = ""): BitmapNotebook {
+  return updatePageLayer(notebook, layerId, { maskDataUrl, maskEnabled: true });
+}
+
+/** Toggle a layer's mask on/off without deleting the mask pixels. */
+export function toggleLayerMask(notebook: BitmapNotebook, layerId: string): BitmapNotebook {
+  const page = getActivePage(notebook);
+  const layer = page.layers.find((l) => l.id === layerId);
+  if (!layer || layer.maskDataUrl === undefined) return notebook;
+  return updatePageLayer(notebook, layerId, { maskEnabled: layer.maskEnabled === false });
+}
+
+/** Permanently remove a layer's mask. */
+export function deleteLayerMask(notebook: BitmapNotebook, layerId: string): BitmapNotebook {
+  return mapActivePage(notebook, (p) => ({
+    ...p,
+    layers: p.layers.map((l) =>
+      l.id === layerId ? { ...l, maskDataUrl: undefined, maskEnabled: undefined } : l
+    )
+  }));
+}
+
+/** Flip an RGBA pixel buffer horizontally or vertically (returns new buffer). */
+export function flipLayerRgba(
+  src: Uint8ClampedArray,
+  width: number,
+  height: number,
+  axis: "horizontal" | "vertical"
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(src.length);
+  for (let y = 0; y < height; y++) {
+    const dy = axis === "vertical" ? height - 1 - y : y;
+    for (let x = 0; x < width; x++) {
+      const dx = axis === "horizontal" ? width - 1 - x : x;
+      const si = (y * width + x) * 4;
+      const di = (dy * width + dx) * 4;
+      out[di] = src[si];
+      out[di + 1] = src[si + 1];
+      out[di + 2] = src[si + 2];
+      out[di + 3] = src[si + 3];
+    }
+  }
+  return out;
+}
+
+/** Compute pixel translation (dx, dy) to align contentBounds inside a notebook of (notebookWidth x notebookHeight). */
+export function computeBitmapAlignDelta(
+  contentBounds: Rect,
+  notebookWidth: number,
+  notebookHeight: number,
+  op: "left" | "centerH" | "right" | "top" | "centerV" | "bottom"
+): { dx: number; dy: number } {
+  switch (op) {
+    case "left":
+      return { dx: Math.round(-contentBounds.x), dy: 0 };
+    case "centerH":
+      return { dx: Math.round((notebookWidth - contentBounds.width) / 2 - contentBounds.x), dy: 0 };
+    case "right":
+      return { dx: Math.round(notebookWidth - contentBounds.width - contentBounds.x), dy: 0 };
+    case "top":
+      return { dx: 0, dy: Math.round(-contentBounds.y) };
+    case "centerV":
+      return { dx: 0, dy: Math.round((notebookHeight - contentBounds.height) / 2 - contentBounds.y) };
+    case "bottom":
+      return { dx: 0, dy: Math.round(notebookHeight - contentBounds.height - contentBounds.y) };
+  }
+}
+
+/** Compute the new 4-corner world bounds of a Bitmap Notebook path after cropping to cropRect (in pixel coords). */
+export function computeCroppedNotebookPath(
+  path: VectorPath,
+  notebook: BitmapNotebook,
+  cropRect: Rect
+): VectorPath {
+  const tl = notebookPixelToWorld(path, notebook, { x: cropRect.x, y: cropRect.y });
+  const tr = notebookPixelToWorld(path, notebook, { x: cropRect.x + cropRect.width, y: cropRect.y });
+  const br = notebookPixelToWorld(path, notebook, { x: cropRect.x + cropRect.width, y: cropRect.y + cropRect.height });
+  const bl = notebookPixelToWorld(path, notebook, { x: cropRect.x, y: cropRect.y + cropRect.height });
+  const pts = [tl, tr, br, bl];
+  return {
+    ...path,
+    anchors: path.anchors.slice(0, 4).map((a, i) => ({
+      ...a,
+      x: pts[i].x,
+      y: pts[i].y,
+      inHandle: null,
+      outHandle: null
+    }))
+  };
 }
