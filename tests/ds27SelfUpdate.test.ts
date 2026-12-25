@@ -14,6 +14,9 @@ import {
   needsUnsavedConfirmation,
   parseGitHubRelease,
   parseSha256ForFile,
+  parseSemVer,
+  compareSemVer,
+  githubRateLimitMessage,
   startupUpdateNotice,
   type UpdateCheckResult
 } from "../src/core/updates";
@@ -331,5 +334,119 @@ describe("Preconfigured default update source (LuminaDesignStudio-AutoUpdate/Aut
     } finally {
       cleanup();
     }
+  });
+});
+
+const NOW = Date.UTC(2026, 11, 25, 3, 0, 0);
+const headersOf = (h: Record<string, string>) => new Headers(h);
+
+describe("v0.2.3 version-string parsing edge cases", () => {
+  it("accepts uppercase V prefix and surrounding whitespace", () => {
+    expect(parseSemVer("V0.2.3")).toEqual({ major: 0, minor: 2, patch: 3, prerelease: [] });
+    expect(parseSemVer("  V0.2.3 \t")).toEqual({ major: 0, minor: 2, patch: 3, prerelease: [] });
+    expect(compareSemVer("V0.2.3", "0.2.2")).toBe(1);
+    expect(compareSemVer(" v0.2.2 ", "V0.2.2")).toBe(0);
+  });
+
+  it("rejects a doubled prefix and a space after the prefix", () => {
+    expect(parseSemVer("vv0.2.3")).toBeNull();
+    expect(parseSemVer("v 0.2.3")).toBeNull();
+  });
+
+  it("rejects empty prerelease identifiers", () => {
+    expect(parseSemVer("0.2.3-beta..1")).toBeNull();
+    expect(parseSemVer("0.2.3-.1")).toBeNull();
+    expect(parseSemVer("0.2.3-beta.")).toBeNull();
+    expect(parseSemVer("0.2.3-")).toBeNull();
+  });
+
+  it("rejects leading zeros in core and numeric prerelease identifiers", () => {
+    expect(parseSemVer("01.2.3")).toBeNull();
+    expect(parseSemVer("0.02.3")).toBeNull();
+    expect(parseSemVer("0.2.03")).toBeNull();
+    expect(parseSemVer("0.2.3-01")).toBeNull();
+    expect(parseSemVer("0.0.0")).not.toBeNull();
+    expect(parseSemVer("0.2.3-0")).not.toBeNull();
+  });
+
+  it("keeps prerelease, build metadata, and missing minor/patch behavior", () => {
+    expect(parseSemVer("0.2")).toEqual({ major: 0, minor: 2, patch: 0, prerelease: [] });
+    expect(parseSemVer("1")).toEqual({ major: 1, minor: 0, patch: 0, prerelease: [] });
+    expect(parseSemVer("V0.3.0-rc.1+build.7")?.prerelease).toEqual(["rc", "1"]);
+    expect(compareSemVer("0.2.3-rc.1", "0.2.3")).toBe(-1);
+    expect(compareSemVer("0.2.10", "0.2.9")).toBe(1);
+    expect(parseGitHubRelease({ tag_name: "V0.2.3", assets: [] })?.version).toBe("0.2.3");
+    expect(parseGitHubRelease({ tag_name: "01.2.3", assets: [] })).toBeNull();
+  });
+});
+
+describe("v0.2.3 SHA-256 file format edge cases", () => {
+  it("accepts a bare sha256:<hex> file", () => {
+    expect(parseSha256ForFile("sha256:" + HASH_A, "LUMINA.exe")).toBe(HASH_A);
+    expect(parseSha256ForFile("\uFEFFSHA256:" + HASH_A.toUpperCase() + "\r\n", "LUMINA.exe")).toBe(HASH_A);
+  });
+
+  it("handles BOM, CRLF, binary marker, paths, case and BSD format", () => {
+    expect(parseSha256ForFile("\uFEFF" + HASH_B + "  other.zip\r\n" + HASH_A + " *./dist/LUMINA.exe\r\n", "lumina.exe")).toBe(HASH_A);
+    expect(parseSha256ForFile(HASH_A.toUpperCase() + "  release\\LUMINA.EXE\r\n", "LUMINA.exe")).toBe(HASH_A);
+    expect(parseSha256ForFile("sha256 (./LUMINA.exe) = " + HASH_A.toUpperCase() + "\r\n", "LUMINA.exe")).toBe(HASH_A);
+    expect(parseSha256ForFile("\t " + HASH_A + " \r\n", "LUMINA.exe")).toBe(HASH_A);
+    expect(parseSha256ForFile("sha256:" + HASH_A.slice(0, 63), "LUMINA.exe")).toBeNull();
+  });
+});
+
+describe("v0.2.3 GitHub rate-limit messages", () => {
+  it("uses Retry-After seconds", () => {
+    expect(githubRateLimitMessage(429, headersOf({ "Retry-After": "90" }), NOW)).toBe(
+      "GitHub rate limit reached; try again in 2 minutes."
+    );
+    expect(githubRateLimitMessage(403, headersOf({ "retry-after": "30" }), NOW)).toBe(
+      "GitHub rate limit reached; try again in 30 seconds."
+    );
+  });
+
+  it("uses X-RateLimit-Reset when remaining is 0", () => {
+    const reset = String(Math.floor(NOW / 1000) + 61);
+    expect(githubRateLimitMessage(403, headersOf({ "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset }), NOW)).toBe(
+      "GitHub rate limit reached; try again in 2 minutes."
+    );
+  });
+
+  it("parses an HTTP-date Retry-After", () => {
+    const at = new Date(NOW + 60_000).toUTCString();
+    expect(githubRateLimitMessage(429, headersOf({ "Retry-After": at }), NOW)).toBe(
+      "GitHub rate limit reached; try again in 1 minute."
+    );
+  });
+
+  it("falls back to 'later' without timing headers and ignores non-rate-limit errors", () => {
+    expect(githubRateLimitMessage(403, headersOf({ "X-RateLimit-Remaining": "0" }), NOW)).toBe(
+      "GitHub rate limit reached; please try again later."
+    );
+    expect(githubRateLimitMessage(403, headersOf({ "X-RateLimit-Remaining": "12" }), NOW)).toBeNull();
+    expect(githubRateLimitMessage(404, headersOf({ "Retry-After": "5" }), NOW)).toBeNull();
+    expect(githubRateLimitMessage(500, headersOf({}), NOW)).toBeNull();
+  });
+
+  it("checkForUpdates surfaces the rate-limit message", async () => {
+    const f = (async () =>
+      new Response("{}", { status: 403, headers: { "X-RateLimit-Remaining": "0", "Retry-After": "120" } })) as unknown as typeof fetch;
+    expect(await checkForUpdates("0.2.2", "o/r", f)).toEqual({
+      status: "error",
+      message: "GitHub rate limit reached; try again in 2 minutes."
+    });
+    const plain = (async () => new Response("", { status: 403 })) as unknown as typeof fetch;
+    expect(await checkForUpdates("0.2.2", "o/r", plain)).toEqual({
+      status: "error",
+      message: "GitHub returned HTTP 403. Try again later."
+    });
+  });
+
+  it("browser checksum fallback surfaces the rate-limit message", async () => {
+    const f = (async () => new Response("", { status: 429, headers: { "Retry-After": "45" } })) as unknown as typeof fetch;
+    expect(await fetchExpectedSha256("https://example.com/sums", "LUMINA.exe", f)).toEqual({
+      ok: false,
+      message: "GitHub rate limit reached; try again in 45 seconds."
+    });
   });
 });

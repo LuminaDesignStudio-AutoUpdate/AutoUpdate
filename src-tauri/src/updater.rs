@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(any(test, target_os = "windows"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const STAGING_DIR_NAME: &str = ".update-staging";
@@ -132,9 +131,13 @@ pub fn is_allowed_download_url(url: &str) -> bool {
 /// Keep version strings safe for file names and script literals.
 #[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
 pub fn sanitize_version(v: &str) -> String {
-    let cleaned: String = v
-        .trim()
-        .trim_start_matches(['v', 'V'])
+    let trimmed = v.trim();
+    // Strip only ONE leading "v"/"V" (so "vv1.0" stays "vv1.0" rather than becoming "1.0").
+    let unprefixed = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let cleaned: String = unprefixed
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '+')
         .take(40)
@@ -206,6 +209,35 @@ function Test-PidAlive([int]$processId) {{
   return ($null -ne $p)
 }}
 
+function Get-LockRetryDelayMs([int]$attempt) {{
+  # Backoff for lingering file locks (antivirus scans, WebView2 child processes, handle teardown).
+  $steps = @(250, 500, 1000, 1500, 2000, 3000)
+  if ($attempt -ge 0 -and $attempt -lt $steps.Length) {{ return $steps[$attempt] }}
+  return 3000
+}}
+
+function Restore-OriginalExe() {{
+  # Make sure LUMINA.exe exists again, preferring the backup, then the failed copy. Retries for locks.
+  $until = (Get-Date).AddSeconds(30)
+  $attempt = 0
+  while (-not (Test-Path -LiteralPath $ExePath) -and ((Get-Date) -lt $until)) {{
+    try {{
+      if (Test-Path -LiteralPath $OldExePath) {{
+        Move-Item -LiteralPath $OldExePath -Destination $ExePath -Force
+      }} elseif (Test-Path -LiteralPath $FailedPath) {{
+        Move-Item -LiteralPath $FailedPath -Destination $ExePath -Force
+      }} else {{
+        break
+      }}
+    }} catch {{ }}
+    if (-not (Test-Path -LiteralPath $ExePath)) {{
+      Start-Sleep -Milliseconds (Get-LockRetryDelayMs $attempt)
+      $attempt++
+    }}
+  }}
+  return (Test-Path -LiteralPath $ExePath)
+}}
+
 # 1. Wait up to 15 s for the old LUMINA to exit so Windows releases the lock on LUMINA.exe.
 $deadline = (Get-Date).AddSeconds(15)
 while ((Test-PidAlive $OldPid) -and ((Get-Date) -lt $deadline)) {{ Start-Sleep -Milliseconds 200 }}
@@ -217,27 +249,39 @@ if (Test-PidAlive $OldPid) {{
   exit 1
 }}
 
-# 2 + 3. Back up the current exe and move the staged exe into place (retry briefly for AV locks).
+# 2 + 3. Back up the current exe and move the staged exe into place (retry up to ~30 s for locks).
 $swapped = $false
-for ($attempt = 0; $attempt -lt 10 -and -not $swapped; $attempt++) {{
+$attempt = 0
+$swapUntil = (Get-Date).AddSeconds(30)
+while (-not $swapped -and ((Get-Date) -lt $swapUntil)) {{
   try {{
-    Remove-IfExists $OldExePath
-    Move-Item -LiteralPath $ExePath -Destination $OldExePath -Force
-    try {{
-      Move-Item -LiteralPath $NewExePath -Destination $ExePath -Force
-      $swapped = $true
-    }} catch {{
-      Move-Item -LiteralPath $OldExePath -Destination $ExePath -Force
-      throw
+    if (Test-Path -LiteralPath $ExePath) {{
+      # A stale backup may only be removed while LUMINA.exe itself is present.
+      Remove-IfExists $OldExePath
+      Move-Item -LiteralPath $ExePath -Destination $OldExePath -Force
+    }} elseif (-not (Test-Path -LiteralPath $OldExePath)) {{
+      throw 'Neither LUMINA.exe nor LUMINA.old.exe is present.'
     }}
+    # Otherwise LUMINA.exe is missing and the backup already exists: skip the backup step.
+    if (-not (Test-Path -LiteralPath $ExePath)) {{
+      try {{
+        Move-Item -LiteralPath $NewExePath -Destination $ExePath -Force
+      }} catch {{
+        # Put the original back if possible; never delete the backup while LUMINA.exe is missing.
+        if ((Test-Path -LiteralPath $OldExePath) -and -not (Test-Path -LiteralPath $ExePath)) {{
+          try {{ Move-Item -LiteralPath $OldExePath -Destination $ExePath -Force }} catch {{ }}
+        }}
+        throw
+      }}
+    }}
+    if (Test-Path -LiteralPath $ExePath) {{ $swapped = $true }}
   }} catch {{
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds (Get-LockRetryDelayMs $attempt)
+    $attempt++
   }}
 }}
 if (-not $swapped) {{
-  if ((Test-Path -LiteralPath $OldExePath) -and -not (Test-Path -LiteralPath $ExePath)) {{
-    Move-Item -LiteralPath $OldExePath -Destination $ExePath -Force
-  }}
+  [void](Restore-OriginalExe)
   Remove-IfExists $PendingPath
   if (Test-Path -LiteralPath $ExePath) {{ Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path -Parent $ExePath) }}
   Remove-IfExists $ScriptPath
@@ -277,23 +321,45 @@ try {{
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 800
   }}
-  for ($attempt = 0; $attempt -lt 10; $attempt++) {{
+  # Move the failed new exe aside (retry up to ~30 s for locks).
+  $asideUntil = (Get-Date).AddSeconds(30)
+  $attempt = 0
+  while ((Test-Path -LiteralPath $ExePath) -and (Test-Path -LiteralPath $OldExePath) -and ((Get-Date) -lt $asideUntil)) {{
     try {{
-      if (Test-Path -LiteralPath $ExePath) {{
-        Remove-IfExists $FailedPath
-        Move-Item -LiteralPath $ExePath -Destination $FailedPath -Force
+      Remove-IfExists $FailedPath
+      Move-Item -LiteralPath $ExePath -Destination $FailedPath -Force
+    }} catch {{
+      Start-Sleep -Milliseconds (Get-LockRetryDelayMs $attempt)
+      $attempt++
+    }}
+  }}
+  if (-not (Test-Path -LiteralPath $ExePath)) {{
+    # Restore the backup, retrying for locks; fall back to the failed copy if no backup exists.
+    [void](Restore-OriginalExe)
+  }} elseif (Test-Path -LiteralPath $OldExePath) {{
+    # The new exe could not be moved aside: replace it with the backup directly (retry).
+    $replaceUntil = (Get-Date).AddSeconds(30)
+    $attempt = 0
+    $restored = $false
+    while (-not $restored -and ((Get-Date) -lt $replaceUntil)) {{
+      try {{
+        Copy-Item -LiteralPath $OldExePath -Destination $ExePath -Force
+        $restored = $true
+      }} catch {{
+        Start-Sleep -Milliseconds (Get-LockRetryDelayMs $attempt)
+        $attempt++
       }}
-      break
-    }} catch {{ Start-Sleep -Milliseconds 300 }}
+    }}
+    if ($restored) {{ Remove-IfExists $OldExePath }}
   }}
-  if (Test-Path -LiteralPath $OldExePath) {{
-    Move-Item -LiteralPath $OldExePath -Destination $ExePath -Force
-  }}
+  # Last resort: never leave the folder without a LUMINA.exe.
+  if (-not (Test-Path -LiteralPath $ExePath)) {{ [void](Restore-OriginalExe) }}
   $rb = @{{ fromVersion = $FromVersion; toVersion = $ToVersion; reason = $reason }} | ConvertTo-Json -Compress
   Write-JsonFile $RollbackPath $rb
   Remove-IfExists $PendingPath
   if (Test-Path -LiteralPath $ExePath) {{ Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path -Parent $ExePath) }}
 }} catch {{ }}
+if (-not (Test-Path -LiteralPath $ExePath)) {{ [void](Restore-OriginalExe) }}
 Remove-IfExists $ScriptPath
 exit 2
 "#,
@@ -386,21 +452,41 @@ pub fn finalize_staged_file(
     result
 }
 
+/// Build an HTTP agent with an explicit TLS connector.
+///
+/// `ureq` is built with `default-features = false, features = ["native-tls"]`, and in
+/// ureq 2.x the native-tls connector is NOT installed by default on `AgentBuilder::new()`.
+/// Without `.tls_connector(...)` every https:// request fails immediately with a transport
+/// error, so both the checksum fetch and the exe download must go through this helper.
+/// On Windows, native-tls uses the system Schannel certificate store.
+fn build_http_agent(read_timeout: Duration) -> Result<ureq::Agent, String> {
+    let tls = ureq::native_tls::TlsConnector::new()
+        .map_err(|e| format!("Could not initialize secure HTTPS (TLS): {e}"))?;
+    Ok(ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls))
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(read_timeout)
+        .user_agent("LUMINA-Updater")
+        .build())
+}
+
 fn download_to_part(
     url: &str,
     part_path: &Path,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<(), String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(60))
-        .user_agent("LUMINA-Updater")
-        .build();
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|e| format!("Could not download the update: {e}"))?;
+    let agent = build_http_agent(Duration::from_secs(60))?;
+    let response = match agent.get(url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, resp)) => {
+            if let Some(msg) = github_rate_limit_message(code, &resp) {
+                return Err(msg);
+            }
+            return Err(format!("Could not download the update (HTTP {code})."));
+        }
+        Err(e) => return Err(format!("Could not download the update: {e}")),
+    };
     let total = response
         .header("Content-Length")
         .and_then(|v| v.parse::<u64>().ok());
@@ -489,11 +575,29 @@ fn read_json_lenient<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
         .unwrap_or_default()
 }
 
+/// Remove `failed-v*.exe` files left in the staging folder by earlier rollbacks.
+fn cleanup_failed_exes(staging: &Path) {
+    let Ok(entries) = fs::read_dir(staging) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("failed-v") && name.ends_with(".exe") && entry.path().is_file() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Inspect the staging folder at startup. Removing pending.json signals a healthy start.
 pub fn startup_update_check(exe_dir: &Path) -> StartupUpdateStatus {
     let staging = resolve_staging_dir(exe_dir);
     let pending = staging.join(PENDING_FILE);
     let rollback = staging.join(ROLLBACK_FILE);
+    // Drop leftover failed-v*.exe copies from earlier rollbacks, but only while LUMINA.exe
+    // itself is present, so a failed copy is never removed if it were the last resort.
+    if exe_dir.join("LUMINA.exe").exists() {
+        cleanup_failed_exes(&staging);
+    }
     if pending.exists() {
         let info: PendingInfo = read_json_lenient(&pending);
         // Signal healthy startup to the updater script first.
@@ -518,6 +622,105 @@ pub fn startup_update_check(exe_dir: &Path) -> StartupUpdateStatus {
     StartupUpdateStatus::None
 }
 
+/// Seconds to wait before GitHub accepts requests again, from `Retry-After` (delta seconds or
+/// HTTP date) or else `X-RateLimit-Reset` (Unix seconds). None when neither header is usable.
+fn rate_limit_wait_seconds(
+    retry_after: Option<&str>,
+    reset: Option<&str>,
+    now_unix: u64,
+) -> Option<u64> {
+    if let Some(ra) = retry_after.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(secs) = ra.parse::<u64>() {
+            return Some(secs);
+        }
+        if let Some(at) = parse_http_date_unix(ra) {
+            return Some(at.saturating_sub(now_unix));
+        }
+    }
+    if let Some(reset) = reset.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(at) = reset.parse::<u64>() {
+            return Some(at.saturating_sub(now_unix));
+        }
+    }
+    None
+}
+
+/// Parse an IMF-fixdate such as "Wed, 21 Oct 2015 07:28:00 GMT" into Unix seconds.
+fn parse_http_date_unix(s: &str) -> Option<u64> {
+    let rest = s.split_once(',').map(|(_, r)| r).unwrap_or(s).trim();
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let day: i64 = parts[0].parse().ok()?;
+    let month = match parts[1].to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[2].parse().ok()?;
+    let t: Vec<&str> = parts[3].split(':').collect();
+    if t.len() != 3 {
+        return None;
+    }
+    let (h, m, sec): (i64, i64, i64) = (t[0].parse().ok()?, t[1].parse().ok()?, t[2].parse().ok()?);
+    if !(1..=31).contains(&day) || year < 1970 {
+        return None;
+    }
+    // Days from civil date (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + h * 3_600 + m * 60 + sec;
+    u64::try_from(secs).ok()
+}
+
+fn format_wait(seconds: u64) -> String {
+    if seconds == 0 {
+        "a moment".to_string()
+    } else if seconds < 60 {
+        format!("{seconds} second{}", if seconds == 1 { "" } else { "s" })
+    } else {
+        let minutes = seconds.div_ceil(60);
+        format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+    }
+}
+
+/// Detect a GitHub rate-limit response: HTTP 403/429 with `X-RateLimit-Remaining: 0` or a
+/// `Retry-After` header. Returns a clear, actionable message, or None if not a rate limit.
+fn github_rate_limit_message(code: u16, response: &ureq::Response) -> Option<String> {
+    if code != 403 && code != 429 {
+        return None;
+    }
+    let remaining = response.header("x-ratelimit-remaining").map(str::trim);
+    let retry_after = response.header("retry-after").map(str::trim).filter(|s| !s.is_empty());
+    if remaining != Some("0") && retry_after.is_none() {
+        return None;
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match rate_limit_wait_seconds(retry_after, response.header("x-ratelimit-reset"), now) {
+        Some(secs) => Some(format!("GitHub rate limit reached; try again in {}.", format_wait(secs))),
+        None => Some("GitHub rate limit reached; please try again later.".to_string()),
+    }
+}
+
 /// Largest checksum file accepted (64 KiB). Real .sha256 files are well under 1 KiB.
 pub const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
 
@@ -528,18 +731,17 @@ pub fn fetch_checksum_text(url: &str) -> Result<String, String> {
     if !is_allowed_download_url(url) {
         return Err("Update checksum URL must use https://.".to_string());
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(30))
-        .user_agent("LUMINA-Updater")
-        .build();
+    let agent = build_http_agent(Duration::from_secs(30))?;
     let response = match agent.get(url).call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) => {
+        Err(ureq::Error::Status(code, response)) => {
+            if let Some(msg) = github_rate_limit_message(code, &response) {
+                return Err(msg);
+            }
             return Err(format!("Could not download the published checksum (HTTP {code})."));
         }
-        Err(ureq::Error::Transport(_)) => {
-            return Err("Could not download the published checksum. Check your internet connection.".to_string());
+        Err(ureq::Error::Transport(err)) => {
+            return Err(format!("Could not download the published checksum: {err}"));
         }
     };
     let mut buf: Vec<u8> = Vec::new();
@@ -1066,6 +1268,194 @@ mod tests {
         assert!(err.starts_with("Checksum mismatch:"), "{err}");
         assert!(!part2.exists());
         assert!(!new2.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn http_agent_builds_with_native_tls_connector() {
+        let agent = build_http_agent(Duration::from_secs(30)).expect("TLS agent should build");
+        // Plain http still works through the TLS-configured agent (local test servers).
+        let base = serve(vec![http_ok(b"ok\n")]);
+        let body = agent.get(&format!("{base}/ping")).call().unwrap().into_string().unwrap();
+        assert_eq!(body, "ok\n");
+        assert!(build_http_agent(Duration::from_secs(60)).is_ok());
+    }
+
+    /// Live network test: run with `cargo test --locked -- --ignored live_https`.
+    #[test]
+    #[ignore]
+    fn live_https_checksum_fetch_follows_github_redirect() {
+        let text = fetch_checksum_text(
+            "https://github.com/LuminaDesignStudio-AutoUpdate/AutoUpdate/releases/download/v0.2.2/LUMINA.exe.sha256",
+        )
+        .expect("live HTTPS checksum fetch should succeed");
+        println!("live checksum text: {}", text.trim());
+        let hex = text.split_whitespace().next().unwrap_or("");
+        assert!(normalize_sha256(hex).is_some(), "not a SHA-256: {text:?}");
+    }
+    // ---- v0.2.3 hardening ----
+
+    fn http_status(code: u16, reason: &str, headers: &[(&str, &str)]) -> Vec<u8> {
+        let mut r = format!("HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            r.push_str(&format!("{k}: {v}\r\n"));
+        }
+        r.push_str("\r\n");
+        r.into_bytes()
+    }
+
+    fn script_for_test() -> String {
+        let exe_dir = Path::new("C:\\LUMINA");
+        let staging = resolve_staging_dir(exe_dir);
+        let exe = exe_dir.join("LUMINA.exe");
+        let old = exe_dir.join(OLD_EXE_NAME);
+        let new = staging.join(NEW_EXE_NAME);
+        let failed = staging.join("failed-v0.2.3.exe");
+        generate_apply_update_ps1(
+            1,
+            &ScriptPaths {
+                exe_path: &exe,
+                old_exe_path: &old,
+                new_exe_path: &new,
+                staging_dir: &staging,
+                failed_exe_path: &failed,
+            },
+            "0.2.2",
+            "0.2.3",
+        )
+    }
+
+    #[test]
+    fn sanitize_version_strips_only_one_leading_v() {
+        assert_eq!(sanitize_version("v1.2.3"), "1.2.3");
+        assert_eq!(sanitize_version(" V1.2.3 "), "1.2.3");
+        assert_eq!(sanitize_version("vv1.2.3"), "v1.2.3");
+        assert_eq!(sanitize_version("VV1.2.3"), "V1.2.3");
+        assert_eq!(sanitize_version("v0.2.3-beta.1+b"), "0.2.3-beta.1+b");
+        assert_eq!(sanitize_version("../x y"), "..xy");
+        assert_eq!(sanitize_version(""), "unknown");
+    }
+
+    #[test]
+    fn rate_limit_wait_and_http_date_parsing() {
+        assert_eq!(parse_http_date_unix("Wed, 21 Oct 2015 07:28:00 GMT"), Some(1_445_412_480));
+        assert_eq!(parse_http_date_unix("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(parse_http_date_unix("not a date"), None);
+        assert_eq!(rate_limit_wait_seconds(Some("45"), Some("9999999999"), 1000), Some(45));
+        assert_eq!(rate_limit_wait_seconds(None, Some("1120"), 1000), Some(120));
+        assert_eq!(rate_limit_wait_seconds(None, Some("5"), 1000), Some(0));
+        assert_eq!(
+            rate_limit_wait_seconds(Some("Wed, 21 Oct 2015 07:28:00 GMT"), None, 1_445_412_420),
+            Some(60)
+        );
+        assert_eq!(rate_limit_wait_seconds(None, None, 0), None);
+        assert_eq!(format_wait(0), "a moment");
+        assert_eq!(format_wait(1), "1 second");
+        assert_eq!(format_wait(45), "45 seconds");
+        assert_eq!(format_wait(60), "1 minute");
+        assert_eq!(format_wait(61), "2 minutes");
+    }
+
+    #[test]
+    fn checksum_fetch_reports_rate_limit_with_retry_after() {
+        let base = serve(vec![http_status(429, "Too Many Requests", &[("Retry-After", "90")])]);
+        let err = fetch_checksum_text(&format!("{base}/LUMINA.exe.sha256")).unwrap_err();
+        assert_eq!(err, "GitHub rate limit reached; try again in 2 minutes.");
+    }
+
+    #[test]
+    fn checksum_fetch_reports_rate_limit_from_remaining_zero_and_reset() {
+        let reset = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 150).to_string();
+        let base = serve(vec![http_status(
+            403,
+            "Forbidden",
+            &[("X-RateLimit-Remaining", "0"), ("X-RateLimit-Reset", &reset)],
+        )]);
+        let err = fetch_checksum_text(&format!("{base}/LUMINA.exe.sha256")).unwrap_err();
+        assert!(err.starts_with("GitHub rate limit reached; try again in "), "{err}");
+        assert!(err.contains("minute"), "{err}");
+    }
+
+    #[test]
+    fn checksum_fetch_plain_403_keeps_http_message() {
+        let base = serve(vec![http_status(403, "Forbidden", &[("X-RateLimit-Remaining", "42")])]);
+        let err = fetch_checksum_text(&format!("{base}/LUMINA.exe.sha256")).unwrap_err();
+        assert_eq!(err, "Could not download the published checksum (HTTP 403).");
+    }
+
+    #[test]
+    fn download_reports_rate_limit_with_retry_after() {
+        let dir = temp_dir("dl-ratelimit");
+        let base = serve(vec![http_status(403, "Forbidden", &[("Retry-After", "30")])]);
+        let cancel = AtomicBool::new(false);
+        let err = download_to_part(&format!("{base}/LUMINA.exe"), &dir.join("x.part"), &cancel, |_, _| {}).unwrap_err();
+        assert_eq!(err, "GitHub rate limit reached; try again in 30 seconds.");
+        let base2 = serve(vec![http_status(404, "Not Found", &[])]);
+        let err2 = download_to_part(&format!("{base2}/LUMINA.exe"), &dir.join("y.part"), &cancel, |_, _| {}).unwrap_err();
+        assert_eq!(err2, "Could not download the update (HTTP 404).");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swap_script_never_deletes_backup_while_exe_missing() {
+        let script = script_for_test();
+        // The old unconditional "Remove-IfExists $OldExePath" at the top of each swap attempt is gone.
+        assert!(!script.contains("    Remove-IfExists $OldExePath\n    Move-Item -LiteralPath $ExePath -Destination $OldExePath -Force"));
+        let guard = script.find("if (Test-Path -LiteralPath $ExePath) {\n      # A stale backup").expect("guarded backup removal");
+        let remove = script.find("Remove-IfExists $OldExePath\n      Move-Item -LiteralPath $ExePath").expect("backup removal");
+        assert!(guard < remove);
+        assert!(script.contains("skip the backup step"));
+        assert!(script.contains("} elseif (-not (Test-Path -LiteralPath $OldExePath)) {"));
+    }
+
+    #[test]
+    fn swap_script_uses_backoff_and_longer_retries() {
+        let script = script_for_test();
+        assert!(script.contains("function Get-LockRetryDelayMs([int]$attempt)"));
+        assert!(script.contains("$steps = @(250, 500, 1000, 1500, 2000, 3000)"));
+        assert!(script.contains("$swapUntil = (Get-Date).AddSeconds(30)"));
+        assert!(script.contains("$asideUntil = (Get-Date).AddSeconds(30)"));
+        assert!(!script.contains("for ($attempt = 0; $attempt -lt 10"));
+        assert!(script.contains("AddSeconds(15)"));
+        assert!(script.contains("AddSeconds(10)"));
+    }
+
+    #[test]
+    fn swap_script_retries_rollback_restore_and_has_last_resort() {
+        let script = script_for_test();
+        assert!(script.contains("function Restore-OriginalExe()"));
+        assert!(script.contains("Move-Item -LiteralPath $FailedPath -Destination $ExePath -Force"));
+        assert!(script.contains("Copy-Item -LiteralPath $OldExePath -Destination $ExePath -Force"));
+        assert!(script.matches("[void](Restore-OriginalExe)").count() >= 3);
+        assert!(script.contains("if (-not (Test-Path -LiteralPath $ExePath)) { [void](Restore-OriginalExe) }"));
+        // Rollback failures are no longer silently ignored without a final restore attempt.
+        let rollback = script.find("# Rollback.").unwrap();
+        let last = script.rfind("Restore-OriginalExe").unwrap();
+        assert!(last > rollback);
+    }
+
+    #[test]
+    fn startup_check_cleans_failed_exe_copies_only_when_exe_present() {
+        let dir = temp_dir("failed-clean");
+        let staging = resolve_staging_dir(&dir);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("failed-v0.2.2.exe"), b"MZ").unwrap();
+        fs::write(staging.join("failed-v0.2.1.exe"), b"MZ").unwrap();
+        fs::write(staging.join("keep.txt"), b"x").unwrap();
+        // LUMINA.exe missing: keep the failed copies.
+        assert_eq!(startup_update_check(&dir), StartupUpdateStatus::None);
+        assert!(staging.join("failed-v0.2.2.exe").exists());
+        // LUMINA.exe present: clean them up, leave other files.
+        fs::write(dir.join("LUMINA.exe"), b"MZ").unwrap();
+        assert_eq!(startup_update_check(&dir), StartupUpdateStatus::None);
+        assert!(!staging.join("failed-v0.2.2.exe").exists());
+        assert!(!staging.join("failed-v0.2.1.exe").exists());
+        assert!(staging.join("keep.txt").exists());
+
+        // Also cleaned on the rollback path.
+        fs::write(staging.join("failed-v0.2.3.exe"), b"MZ").unwrap();
+        fs::write(staging.join(ROLLBACK_FILE), r#"{"fromVersion":"0.2.2","toVersion":"0.2.3","reason":"x"}"#).unwrap();
+        assert!(matches!(startup_update_check(&dir), StartupUpdateStatus::RolledBack { .. }));
+        assert!(!staging.join("failed-v0.2.3.exe").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

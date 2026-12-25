@@ -16,17 +16,26 @@ export interface SemVer {
   prerelease: string[];
 }
 
-/** Parse "v1.2.3", "1.2", "1.2.3-beta.1" (build metadata ignored). Returns null if invalid. */
+/** Parse "v1.2.3", "V1.2.3", "1.2", "1.2.3-beta.1" (build metadata ignored). Returns null if invalid. */
 export function parseSemVer(input: string): SemVer | null {
-  const m = /^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$/.exec(
+  const m = /^\s*[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$/.exec(
     String(input ?? "")
   );
   if (!m) return null;
+  // SemVer forbids leading zeros in numeric core identifiers ("01.2.3").
+  for (const part of [m[1], m[2], m[3]]) {
+    if (part !== undefined && part.length > 1 && part.startsWith("0")) return null;
+  }
+  const prerelease = m[4] ? m[4].split(".") : [];
+  // Prerelease identifiers must be non-empty; numeric ones must not have leading zeros.
+  if (prerelease.some((id) => id.length === 0 || (/^\d+$/.test(id) && id.length > 1 && id.startsWith("0")))) {
+    return null;
+  }
   return {
     major: Number(m[1]),
     minor: m[2] === undefined ? 0 : Number(m[2]),
     patch: m[3] === undefined ? 0 : Number(m[3]),
-    prerelease: m[4] ? m[4].split(".") : []
+    prerelease
   };
 }
 
@@ -158,14 +167,69 @@ export function parseSha256ForFile(checksumText: string, fileName: string): stri
     const name = m[2].trim().replace(/^\.\//, "").split(/[\\/]/).pop() ?? "";
     if (name.toLowerCase() === wanted) return m[1].toLowerCase();
   }
-  // Single bare hash (e.g. a LUMINA.exe.sha256 containing only the digest).
-  if (lines.length === 1 && SHA256_HEX.test(lines[0])) return lines[0].toLowerCase();
+  // Single bare hash (e.g. a LUMINA.exe.sha256 containing only the digest, optionally "sha256:<hex>").
+  if (lines.length === 1) {
+    const bare = lines[0].replace(/^sha256:/i, "").trim();
+    if (SHA256_HEX.test(bare)) return bare.toLowerCase();
+  }
   // "SHA256 (LUMINA.exe) = <hex>" (BSD style)
   for (const line of lines) {
     const m = /^SHA256\s*\((.+)\)\s*=\s*([0-9a-fA-F]{64})$/i.exec(line);
     if (m && (m[1].split(/[\\/]/).pop() ?? "").toLowerCase() === wanted) return m[2].toLowerCase();
   }
   return null;
+}
+
+export interface RateLimitHeaders {
+  get(name: string): string | null;
+}
+
+function formatWait(seconds: number): string {
+  if (seconds <= 0) return "a moment";
+  if (seconds < 60) return seconds + (seconds === 1 ? " second" : " seconds");
+  const minutes = Math.ceil(seconds / 60);
+  return minutes + (minutes === 1 ? " minute" : " minutes");
+}
+
+/**
+ * If a GitHub 403/429 response is a rate limit (X-RateLimit-Remaining: 0 or Retry-After present),
+ * return a clear message with the wait time from Retry-After (seconds or HTTP date) or
+ * X-RateLimit-Reset (Unix seconds). Returns null when the response is not a rate limit.
+ */
+export function githubRateLimitMessage(
+  status: number,
+  headers: RateLimitHeaders | null | undefined,
+  nowMs: number = Date.now()
+): string | null {
+  if (status !== 403 && status !== 429) return null;
+  const read = (name: string) => {
+    try {
+      const v = headers?.get(name);
+      return v === null || v === undefined ? null : String(v).trim();
+    } catch {
+      return null;
+    }
+  };
+  const remaining = read("x-ratelimit-remaining");
+  const retryAfter = read("retry-after");
+  if (remaining !== "0" && !retryAfter) return null;
+  let waitSeconds: number | null = null;
+  if (retryAfter) {
+    if (/^\d+$/.test(retryAfter)) {
+      waitSeconds = Number(retryAfter);
+    } else {
+      const at = Date.parse(retryAfter);
+      if (Number.isFinite(at)) waitSeconds = Math.ceil((at - nowMs) / 1000);
+    }
+  }
+  if (waitSeconds === null) {
+    const reset = read("x-ratelimit-reset");
+    if (reset && /^\d+$/.test(reset)) waitSeconds = Math.ceil(Number(reset) - nowMs / 1000);
+  }
+  if (waitSeconds === null || !Number.isFinite(waitSeconds)) {
+    return "GitHub rate limit reached; please try again later.";
+  }
+  return "GitHub rate limit reached; try again in " + formatWait(Math.max(0, waitSeconds)) + ".";
 }
 
 export type ExpectedSha256Result =
@@ -207,7 +271,11 @@ export async function fetchExpectedSha256(
     try {
       const res = await fetchImpl(checksumUrl, { cache: "no-store" });
       if (!res.ok) {
-        return { ok: false, message: "Could not download the published checksum (HTTP " + res.status + ")." };
+        const limited = githubRateLimitMessage(res.status, res.headers);
+        return {
+          ok: false,
+          message: limited ?? "Could not download the published checksum (HTTP " + res.status + ")."
+        };
       }
       text = await res.text();
     } catch {
@@ -307,6 +375,8 @@ export async function checkForUpdates(
       return { status: "error", message: `No published release found for ${slug}.` };
     }
     if (!res.ok) {
+      const limited = githubRateLimitMessage(res.status, res.headers);
+      if (limited) return { status: "error", message: limited };
       return { status: "error", message: `GitHub returned HTTP ${res.status}. Try again later.` };
     }
     const release = parseGitHubRelease(await res.json());
