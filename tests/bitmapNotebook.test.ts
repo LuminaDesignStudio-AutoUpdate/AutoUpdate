@@ -42,10 +42,27 @@ const BLUE_1X1_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==";
 
 describe("Phase 2 Bitmap Notebook: CRUD (notebooks, pages, layers)", () => {
-  it("computes default notebook pixel size preserving standard artboards and capping huge ones", () => {
-    expect(computeDefaultNotebookPixelSize(1000, 1000)).toEqual({ pixelWidth: 1000, pixelHeight: 1000 });
-    expect(computeDefaultNotebookPixelSize(1200, 1600)).toEqual({ pixelWidth: 1200, pixelHeight: 1600 });
-    expect(computeDefaultNotebookPixelSize(8000, 4000, 2048)).toEqual({ pixelWidth: 2048, pixelHeight: 1024 });
+  it("computes default notebook pixel size from artboard DPI and caps huge ones", () => {
+    // 10x10 in (960x960 artboard px) at 75 DPI => 750x750 px
+    expect(computeDefaultNotebookPixelSize(960, 960, 75)).toMatchObject({
+      pixelWidth: 750,
+      pixelHeight: 750,
+      effectiveDpi: 75,
+      capped: false
+    });
+    // 12x16 in (1152x1536 artboard px) at 300 DPI => 3600x4800 px (exact at 4800 cap)
+    expect(computeDefaultNotebookPixelSize(1152, 1536, 300)).toMatchObject({
+      pixelWidth: 3600,
+      pixelHeight: 4800,
+      effectiveDpi: 300,
+      capped: false
+    });
+    // Huge artboard capped at explicit maxEdge=2048
+    expect(computeDefaultNotebookPixelSize(8000, 4000, 96, 2048)).toMatchObject({
+      pixelWidth: 2048,
+      pixelHeight: 1024,
+      capped: true
+    });
   });
 
   it("supports page add, switch, rename, duplicate, and delete (preserving at least 1 page)", () => {

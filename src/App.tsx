@@ -451,7 +451,7 @@ export const App: React.FC = () => {
   }, [store, handleFitView]);
 
   return (
-    <div className="editor-shell">
+    <div className={`editor-shell${store.comfortableUi ? " comfortable-ui" : ""}`}>
       <TopBar store={store} panelLayout={panelLayout} onFitView={handleFitView} onOpenShortcuts={() => setShortcutsOpen(true)} />
       {updateNotice && (
         <div
@@ -484,6 +484,81 @@ export const App: React.FC = () => {
       )}
       <div className="workspace-body">
         <ToolRail store={store} />
+        {store.tabletQuickBar && (
+          <div className="tablet-quick-bar" role="toolbar" aria-label="Tablet Quick-Bar">
+            <button
+              type="button"
+              className="tqb-btn"
+              disabled={!store.canUndo}
+              onClick={store.undo}
+              title="Undo"
+            >
+              ↶ Undo
+            </button>
+            <button
+              type="button"
+              className="tqb-btn"
+              disabled={!store.canRedo}
+              onClick={store.redo}
+              title="Redo"
+            >
+              ↷ Redo
+            </button>
+            <span className="tqb-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="tqb-btn"
+              onClick={() => {
+                if (store.activeBitmapTool === "bitmap-eraser") {
+                  store.setBitmapEraser((prev) => ({ ...prev, size: Math.max(1, Math.round(prev.size * 0.8)) }));
+                } else {
+                  store.setBitmapBrush((prev) => ({ ...prev, size: Math.max(1, Math.round(prev.size * 0.8)) }));
+                }
+              }}
+              title="Decrease Brush Size"
+            >
+              − Size
+            </button>
+            <button
+              type="button"
+              className="tqb-btn"
+              onClick={() => {
+                if (store.activeBitmapTool === "bitmap-eraser") {
+                  store.setBitmapEraser((prev) => ({ ...prev, size: Math.min(400, Math.round(prev.size * 1.25 + 1)) }));
+                } else {
+                  store.setBitmapBrush((prev) => ({ ...prev, size: Math.min(400, Math.round(prev.size * 1.25 + 1)) }));
+                }
+              }}
+              title="Increase Brush Size"
+            >
+              + Size
+            </button>
+            <span className="tqb-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="tqb-btn"
+              onClick={() => {
+                if (store.studioMode === "bitmap") {
+                  store.swapBitmapColors();
+                } else {
+                  store.swapFillStroke();
+                }
+              }}
+              title="Swap Foreground / Background Colors (X)"
+            >
+              ⇄ Swap
+            </button>
+            <button
+              type="button"
+              className="tqb-btn tqb-close"
+              onClick={() => store.setTabletQuickBar(false)}
+              title="Hide Tablet Quick-Bar"
+              aria-label="Hide Tablet Quick-Bar"
+            >
+              ×
+            </button>
+          </div>
+        )}
         <CanvasViewport
           store={store}
           spacePanning={spacePanning}

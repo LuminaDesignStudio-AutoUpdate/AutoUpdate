@@ -1,6 +1,6 @@
 [package]
 name = "lumina"
-version = "0.2.4"
+version = "0.2.5"
 description = "LUMINA — Clean-Room Vector Graphics Editor"
 authors = ["Kory Lawrence"]
 edition = "2021"

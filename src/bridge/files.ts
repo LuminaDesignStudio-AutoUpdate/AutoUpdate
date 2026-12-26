@@ -377,6 +377,15 @@ export interface OpenOutcome {
   path: string | null;
 }
 
+export async function openProjectFileAtPath(path: string): Promise<OpenOutcome> {
+  if (!isTauriRuntime()) {
+    throw new Error("Reopening recent files by path requires the LUMINA desktop app.");
+  }
+  const raw = await tauriInvoke<unknown>("read_binary_file", { path });
+  const doc = await openDocumentFromBytes(toUint8Array(raw), baseNameOf(path));
+  return { doc, source: path, path };
+}
+
 export async function openProjectFile(): Promise<OpenOutcome | null> {
   if (isTauriRuntime()) {
     try {

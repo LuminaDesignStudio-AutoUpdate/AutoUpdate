@@ -427,3 +427,75 @@ export function resetSavedUpdateRepo(): string {
   }
   return DEFAULT_UPDATE_REPO;
 }
+
+export function releasesListApiUrl(repoSlug: string, perPage = 20): string {
+  const [owner, repo] = repoSlug.split("/");
+  return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=${Math.max(1, Math.min(50, Math.round(perPage)))}`;
+}
+
+export interface ReleaseHistoryEntry {
+  version: string;
+  tagName: string;
+  releaseUrl: string;
+  notes: string;
+}
+
+/**
+ * Parse the JSON array from GET /repos/{owner}/{repo}/releases:
+ * - Filters out drafts and entries with unreadable SemVer tags
+ * - Deduplicates by version
+ * - Sorts newest-first by SemVer
+ */
+export function parseGitHubReleases(json: unknown): ReleaseHistoryEntry[] {
+  if (!Array.isArray(json)) return [];
+  const entries: ReleaseHistoryEntry[] = [];
+  const seen = new Set<string>();
+  for (const item of json) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Record<string, unknown>;
+    if (raw.draft === true) continue;
+    const parsed = parseGitHubRelease(raw);
+    if (!parsed) continue;
+    if (seen.has(parsed.version)) continue;
+    seen.add(parsed.version);
+    entries.push({
+      version: parsed.version,
+      tagName: parsed.tagName || `v${parsed.version}`,
+      releaseUrl: parsed.releaseUrl,
+      notes: parsed.notes.trim()
+    });
+  }
+  entries.sort((a, b) => compareSemVer(b.version, a.version));
+  return entries;
+}
+
+export type ReleaseHistoryResult =
+  | { ok: true; releases: ReleaseHistoryEntry[] }
+  | { ok: false; message: string };
+
+/**
+ * Fetch published release history (newest-first, drafts filtered).
+ * Falls back cleanly on network/HTTP errors without breaking the main update check.
+ */
+export async function fetchReleaseHistory(
+  repoInput: string,
+  fetchImpl: typeof fetch = fetch,
+  perPage = 20
+): Promise<ReleaseHistoryResult> {
+  const slug = normalizeRepoSlug(repoInput);
+  if (!slug) return { ok: false, message: "Invalid repository slug." };
+  try {
+    const res = await fetchImpl(releasesListApiUrl(slug, perPage), {
+      headers: { Accept: "application/vnd.github+json" },
+      cache: "no-store"
+    });
+    if (!res.ok) {
+      const limited = githubRateLimitMessage(res.status, res.headers);
+      return { ok: false, message: limited ?? `Could not load version history (HTTP ${res.status}).` };
+    }
+    const releases = parseGitHubReleases(await res.json());
+    return { ok: true, releases };
+  } catch {
+    return { ok: false, message: "Could not load version history." };
+  }
+}

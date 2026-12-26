@@ -2,6 +2,8 @@ import { propsEqualIgnoringViewport } from "./memoCompare";
 import React, { useEffect, useRef, useState } from "react";
 import type { EditorStore } from "../state/editorStore";
 import { BITMAP_BRUSH_PRESETS } from "../core/bitmapEngine";
+import { cloneBitmapLayerStyles, hasActiveLayerStyles } from "../core/bitmapLayerStyles";
+import type { BitmapBlendMode, BitmapLayerStyles, BitmapStrokePosition } from "../types/document";
 import type { BitmapBrushPresetId, BitmapPressureCurve, BitmapSymmetryMode } from "../types/document";
 
 const BrushPresetThumb: React.FC<{ presetId: BitmapBrushPresetId }> = ({ presetId }) => {
@@ -126,6 +128,12 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
   const [swatchDraftName, setSwatchDraftName] = useState("");
   const [swatchDraftKind, setSwatchDraftKind] = useState<"solid" | "gradient">("solid");
   const [adjOpen, setAdjOpen] = useState(false);
+  const [fxOpen, setFxOpen] = useState(false);
+  useEffect(() => {
+    const onOpenFx = () => setFxOpen(true);
+    window.addEventListener("lumina:open-layer-styles", onOpenFx);
+    return () => window.removeEventListener("lumina:open-layer-styles", onOpenFx);
+  }, []);
   const [adjParams, setAdjParams] = useState<BitmapAdjustmentParams>(DEFAULT_BITMAP_ADJUSTMENTS);
   const adjBaseRef = useRef<{ key: string; width: number; height: number; data: Uint8ClampedArray } | null>(null);
 
@@ -732,8 +740,29 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
               )}
 
               {store.activeBitmapTool === "bitmap-eyedropper" && (
-                <div className="bitmap-tool-hint">
-                  Hover for live color loupe; click anywhere on the canvas to sample color into the active swatch.
+                <div className="bitmap-subsection" data-testid="bitmap-eyedropper-controls">
+                  <div className="bitmap-subhead">
+                    <span className="prop-label">Sample Scope</span>
+                  </div>
+                  <div className="bitmap-pill-row">
+                    <button
+                      type="button"
+                      className={`bitmap-pill-btn ${store.bitmapEyedropperScope === "all" ? "active" : ""}`}
+                      onClick={() => store.setBitmapEyedropperScope("all")}
+                    >
+                      All Artwork
+                    </button>
+                    <button
+                      type="button"
+                      className={`bitmap-pill-btn ${store.bitmapEyedropperScope === "notebook" ? "active" : ""}`}
+                      onClick={() => store.setBitmapEyedropperScope("notebook")}
+                    >
+                      Active Notebook Only
+                    </button>
+                  </div>
+                  <div className="bitmap-tool-hint">
+                    Samples vectors, gradients, and bitmaps anywhere on the artboard. Hold Shift for active notebook only.
+                  </div>
                 </div>
               )}
 
@@ -937,6 +966,222 @@ const InspectorImpl: React.FC<{ store: EditorStore; panelLayout: PanelLayoutCont
                   />
                 </div>
               )}
+
+              {/* Non-Destructive Bitmap Layer Styles (fx) */}
+              {store.activeBitmapNotebook && (() => {
+                const activeLayer = getActiveLayer(store.activeBitmapNotebook);
+                const styles = cloneBitmapLayerStyles(activeLayer.layerStyles);
+                const activeFx = hasActiveLayerStyles(activeLayer.layerStyles);
+                const previewFx = (next: BitmapLayerStyles) => {
+                  store.previewBitmapLayerStyles(activeLayer.id, next);
+                };
+                const commitFx = (next: BitmapLayerStyles | undefined, label = "Update layer styles") => {
+                  store.commitBitmapLayerStyles(activeLayer.id, next, label);
+                };
+                return (
+                  <div className="bitmap-subsection fx-card" data-testid="bitmap-layer-styles">
+                    <div className="bitmap-subhead">
+                      <button
+                        type="button"
+                        className="fx-collapse-btn"
+                        aria-expanded={fxOpen}
+                        onClick={() => setFxOpen((v) => !v)}
+                      >
+                        <span>{fxOpen ? "▾" : "▸"} Layer Styles (fx)</span>
+                        {activeFx && <span className="fx-badge">fx</span>}
+                      </button>
+                      {activeFx && (
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          onClick={() => commitFx(undefined, "Clear layer styles")}
+                        >
+                          Clear Styles
+                        </button>
+                      )}
+                    </div>
+                    {fxOpen && (
+                      <div className="fx-body">
+                        {/* 1. Drop Shadow */}
+                        <div className="fx-style-block">
+                          <label className="fx-toggle-row">
+                            <input
+                              type="checkbox"
+                              checked={styles.dropShadow.enabled}
+                              onChange={(e) =>
+                                commitFx({ ...styles, dropShadow: { ...styles.dropShadow, enabled: e.target.checked } }, "Toggle Drop Shadow")
+                              }
+                            />
+                            <span>Drop Shadow</span>
+                            <input
+                              type="color"
+                              value={styles.dropShadow.color}
+                              onChange={(e) => commitFx({ ...styles, dropShadow: { ...styles.dropShadow, color: e.target.value } }, "Drop Shadow color")}
+                            />
+                          </label>
+                          {styles.dropShadow.enabled && (
+                            <div className="fx-sliders">
+                              <label><span>Opacity {Math.round(styles.dropShadow.opacity * 100)}%</span><input type="range" min={0} max={100} value={Math.round(styles.dropShadow.opacity * 100)} onChange={(e) => previewFx({ ...styles, dropShadow: { ...styles.dropShadow, opacity: Number(e.target.value) / 100 } })} onPointerUp={() => commitFx(styles, "Drop Shadow opacity")} /></label>
+                              <label><span>Offset X {styles.dropShadow.offsetX}px</span><input type="range" min={-60} max={60} value={styles.dropShadow.offsetX} onChange={(e) => previewFx({ ...styles, dropShadow: { ...styles.dropShadow, offsetX: Number(e.target.value) } })} onPointerUp={() => commitFx(styles, "Drop Shadow offset X")} /></label>
+                              <label><span>Offset Y {styles.dropShadow.offsetY}px</span><input type="range" min={-60} max={60} value={styles.dropShadow.offsetY} onChange={(e) => previewFx({ ...styles, dropShadow: { ...styles.dropShadow, offsetY: Number(e.target.value) } })} onPointerUp={() => commitFx(styles, "Drop Shadow offset Y")} /></label>
+                              <label><span>Blur {styles.dropShadow.blur}px</span><input type="range" min={0} max={40} value={styles.dropShadow.blur} onChange={(e) => previewFx({ ...styles, dropShadow: { ...styles.dropShadow, blur: Number(e.target.value) } })} onPointerUp={() => commitFx(styles, "Drop Shadow blur")} /></label>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 2. Stroke (Outline) */}
+                        <div className="fx-style-block">
+                          <label className="fx-toggle-row">
+                            <input
+                              type="checkbox"
+                              checked={styles.stroke.enabled}
+                              onChange={(e) =>
+                                commitFx({ ...styles, stroke: { ...styles.stroke, enabled: e.target.checked } }, "Toggle Stroke")
+                              }
+                            />
+                            <span>Stroke (Outline)</span>
+                            <input
+                              type="color"
+                              value={styles.stroke.color}
+                              onChange={(e) => commitFx({ ...styles, stroke: { ...styles.stroke, color: e.target.value } }, "Stroke color")}
+                            />
+                          </label>
+                          {styles.stroke.enabled && (
+                            <div className="fx-sliders">
+                              <label><span>Size {styles.stroke.size}px</span><input type="range" min={1} max={32} value={styles.stroke.size} onChange={(e) => previewFx({ ...styles, stroke: { ...styles.stroke, size: Number(e.target.value) } })} onPointerUp={() => commitFx(styles, "Stroke size")} /></label>
+                              <label><span>Opacity {Math.round(styles.stroke.opacity * 100)}%</span><input type="range" min={0} max={100} value={Math.round(styles.stroke.opacity * 100)} onChange={(e) => previewFx({ ...styles, stroke: { ...styles.stroke, opacity: Number(e.target.value) / 100 } })} onPointerUp={() => commitFx(styles, "Stroke opacity")} /></label>
+                              <label>
+                                <span>Position</span>
+                                <select
+                                  value={styles.stroke.position}
+                                  onChange={(e) =>
+                                    commitFx({ ...styles, stroke: { ...styles.stroke, position: e.target.value as BitmapStrokePosition } }, "Stroke position")
+                                  }
+                                >
+                                  <option value="outside">Outside</option>
+                                  <option value="center">Center</option>
+                                  <option value="inside">Inside</option>
+                                </select>
+                              </label>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 3. Outer Glow */}
+                        <div className="fx-style-block">
+                          <label className="fx-toggle-row">
+                            <input
+                              type="checkbox"
+                              checked={styles.outerGlow.enabled}
+                              onChange={(e) =>
+                                commitFx({ ...styles, outerGlow: { ...styles.outerGlow, enabled: e.target.checked } }, "Toggle Outer Glow")
+                              }
+                            />
+                            <span>Outer Glow</span>
+                            <input
+                              type="color"
+                              value={styles.outerGlow.color}
+                              onChange={(e) => commitFx({ ...styles, outerGlow: { ...styles.outerGlow, color: e.target.value } }, "Outer Glow color")}
+                            />
+                          </label>
+                          {styles.outerGlow.enabled && (
+                            <div className="fx-sliders">
+                              <label><span>Opacity {Math.round(styles.outerGlow.opacity * 100)}%</span><input type="range" min={0} max={100} value={Math.round(styles.outerGlow.opacity * 100)} onChange={(e) => previewFx({ ...styles, outerGlow: { ...styles.outerGlow, opacity: Number(e.target.value) / 100 } })} onPointerUp={() => commitFx(styles, "Outer Glow opacity")} /></label>
+                              <label><span>Blur {styles.outerGlow.blur}px</span><input type="range" min={1} max={40} value={styles.outerGlow.blur} onChange={(e) => previewFx({ ...styles, outerGlow: { ...styles.outerGlow, blur: Number(e.target.value) } })} onPointerUp={() => commitFx(styles, "Outer Glow blur")} /></label>
+                              <label><span>Spread {styles.outerGlow.spread}px</span><input type="range" min={0} max={20} value={styles.outerGlow.spread} onChange={(e) => previewFx({ ...styles, outerGlow: { ...styles.outerGlow, spread: Number(e.target.value) } })} onPointerUp={() => commitFx(styles, "Outer Glow spread")} /></label>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 4. Inner Glow */}
+                        <div className="fx-style-block">
+                          <label className="fx-toggle-row">
+                            <input
+                              type="checkbox"
+                              checked={styles.innerGlow.enabled}
+                              onChange={(e) =>
+                                commitFx({ ...styles, innerGlow: { ...styles.innerGlow, enabled: e.target.checked } }, "Toggle Inner Glow")
+                              }
+                            />
+                            <span>Inner Glow</span>
+                            <input
+                              type="color"
+                              value={styles.innerGlow.color}
+                              onChange={(e) => commitFx({ ...styles, innerGlow: { ...styles.innerGlow, color: e.target.value } }, "Inner Glow color")}
+                            />
+                          </label>
+                          {styles.innerGlow.enabled && (
+                            <div className="fx-sliders">
+                              <label><span>Opacity {Math.round(styles.innerGlow.opacity * 100)}%</span><input type="range" min={0} max={100} value={Math.round(styles.innerGlow.opacity * 100)} onChange={(e) => previewFx({ ...styles, innerGlow: { ...styles.innerGlow, opacity: Number(e.target.value) / 100 } })} onPointerUp={() => commitFx(styles, "Inner Glow opacity")} /></label>
+                              <label><span>Blur {styles.innerGlow.blur}px</span><input type="range" min={1} max={40} value={styles.innerGlow.blur} onChange={(e) => previewFx({ ...styles, innerGlow: { ...styles.innerGlow, blur: Number(e.target.value) } })} onPointerUp={() => commitFx(styles, "Inner Glow blur")} /></label>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 5. Color Overlay */}
+                        <div className="fx-style-block">
+                          <label className="fx-toggle-row">
+                            <input
+                              type="checkbox"
+                              checked={styles.colorOverlay.enabled}
+                              onChange={(e) =>
+                                commitFx({ ...styles, colorOverlay: { ...styles.colorOverlay, enabled: e.target.checked } }, "Toggle Color Overlay")
+                              }
+                            />
+                            <span>Color Overlay</span>
+                            <input
+                              type="color"
+                              value={styles.colorOverlay.color}
+                              onChange={(e) => commitFx({ ...styles, colorOverlay: { ...styles.colorOverlay, color: e.target.value } }, "Color Overlay color")}
+                            />
+                          </label>
+                          {styles.colorOverlay.enabled && (
+                            <div className="fx-sliders">
+                              <label><span>Opacity {Math.round(styles.colorOverlay.opacity * 100)}%</span><input type="range" min={0} max={100} value={Math.round(styles.colorOverlay.opacity * 100)} onChange={(e) => previewFx({ ...styles, colorOverlay: { ...styles.colorOverlay, opacity: Number(e.target.value) / 100 } })} onPointerUp={() => commitFx(styles, "Color Overlay opacity")} /></label>
+                              <label>
+                                <span>Blend</span>
+                                <select
+                                  value={styles.colorOverlay.blendMode}
+                                  onChange={(e) =>
+                                    commitFx({ ...styles, colorOverlay: { ...styles.colorOverlay, blendMode: e.target.value as BitmapBlendMode } }, "Color Overlay blend")
+                                  }
+                                >
+                                  <option value="source-over">Normal</option>
+                                  <option value="multiply">Multiply</option>
+                                  <option value="screen">Screen</option>
+                                  <option value="overlay">Overlay</option>
+                                </select>
+                              </label>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 6. Bevel & Emboss */}
+                        <div className="fx-style-block">
+                          <label className="fx-toggle-row">
+                            <input
+                              type="checkbox"
+                              checked={styles.bevel.enabled}
+                              onChange={(e) =>
+                                commitFx({ ...styles, bevel: { ...styles.bevel, enabled: e.target.checked } }, "Toggle Bevel & Emboss")
+                              }
+                            />
+                            <span>Bevel &amp; Emboss</span>
+                          </label>
+                          {styles.bevel.enabled && (
+                            <div className="fx-sliders">
+                              <label><span>Size {styles.bevel.size}px</span><input type="range" min={1} max={24} value={styles.bevel.size} onChange={(e) => previewFx({ ...styles, bevel: { ...styles.bevel, size: Number(e.target.value) } })} onPointerUp={() => commitFx(styles, "Bevel size")} /></label>
+                              <label><span>Angle {styles.bevel.angle}°</span><input type="range" min={0} max={360} value={styles.bevel.angle} onChange={(e) => previewFx({ ...styles, bevel: { ...styles.bevel, angle: Number(e.target.value) } })} onPointerUp={() => commitFx(styles, "Bevel angle")} /></label>
+                              <label><span>Highlight {Math.round(styles.bevel.highlightOpacity * 100)}%</span><input type="range" min={0} max={100} value={Math.round(styles.bevel.highlightOpacity * 100)} onChange={(e) => previewFx({ ...styles, bevel: { ...styles.bevel, highlightOpacity: Number(e.target.value) / 100 } })} onPointerUp={() => commitFx(styles, "Bevel highlight")} /></label>
+                              <label><span>Shadow {Math.round(styles.bevel.shadowOpacity * 100)}%</span><input type="range" min={0} max={100} value={Math.round(styles.bevel.shadowOpacity * 100)} onChange={(e) => previewFx({ ...styles, bevel: { ...styles.bevel, shadowOpacity: Number(e.target.value) / 100 } })} onPointerUp={() => commitFx(styles, "Bevel shadow")} /></label>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Color & Tone Adjustments */}
               <div className="bitmap-subsection" data-testid="bitmap-adjustments-section">

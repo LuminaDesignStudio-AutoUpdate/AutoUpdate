@@ -14,8 +14,11 @@ import type {
   VectorPath
 } from "../types/document";
 import { clamp, uid } from "./math";
+import { PX_PER_INCH } from "./units";
+import { hasActiveLayerStyles, hashLayerStyles, renderStyledBitmapLayer } from "./bitmapLayerStyles";
 
-export const BITMAP_NOTEBOOK_MAX_DEFAULT_EDGE = 2048;
+export const BITMAP_NOTEBOOK_MAX_DEFAULT_EDGE = 4800;
+export const BITMAP_NOTEBOOK_MAX_DEFAULT_PIXELS = 24_000_000;
 
 export const BITMAP_BLEND_MODE_LABELS: Record<BitmapBlendMode, string> = {
   "source-over": "Normal",
@@ -24,26 +27,42 @@ export const BITMAP_BLEND_MODE_LABELS: Record<BitmapBlendMode, string> = {
   overlay: "Overlay"
 };
 
+export interface NotebookPixelSizeResult {
+  pixelWidth: number;
+  pixelHeight: number;
+  requestedDpi: number;
+  effectiveDpi: number;
+  capped: boolean;
+}
+
 /**
- * Compute sensible default pixel dimensions for a new Bitmap Notebook matching the artboard aspect ratio.
- * Keeps standard logo/T-shirt artboards at exact px, and caps giant artboards (e.g. vehicle wraps)
- * at maxEdge on the long edge so Surface Pro 4 stays fast and responsive.
+ * Compute pixel dimensions for a new Bitmap Notebook matching the artboard's physical inches
+ * and target DPI (default 75 DPI), capped at maxEdge (4,800 px) and a 24 MP safety ceiling
+ * so Surface Pro 4 stays fast and responsive even on large-format vehicle wraps.
  */
 export function computeDefaultNotebookPixelSize(
   artboardWidth: number,
   artboardHeight: number,
-  maxEdge = BITMAP_NOTEBOOK_MAX_DEFAULT_EDGE
-): { pixelWidth: number; pixelHeight: number } {
-  const w = Math.max(1, Math.round(artboardWidth));
-  const h = Math.max(1, Math.round(artboardHeight));
-  const longEdge = Math.max(w, h);
-  if (longEdge <= maxEdge) {
-    return { pixelWidth: w, pixelHeight: h };
-  }
-  const scale = maxEdge / longEdge;
+  targetDpi = DEFAULT_BITMAP_DPI,
+  maxEdge = BITMAP_NOTEBOOK_MAX_DEFAULT_EDGE,
+  maxPixels = BITMAP_NOTEBOOK_MAX_DEFAULT_PIXELS
+): NotebookPixelSizeResult {
+  const dpi = Number.isFinite(targetDpi) && targetDpi > 0 ? targetDpi : DEFAULT_BITMAP_DPI;
+  const rawW = Math.max(1, (Math.max(1, artboardWidth) / PX_PER_INCH) * dpi);
+  const rawH = Math.max(1, (Math.max(1, artboardHeight) / PX_PER_INCH) * dpi);
+  const longEdge = Math.max(rawW, rawH);
+  const edgeScale = longEdge > maxEdge ? maxEdge / longEdge : 1;
+  const pixelScale = rawW * rawH > maxPixels ? Math.sqrt(maxPixels / (rawW * rawH)) : 1;
+  const scale = Math.min(1, edgeScale, pixelScale);
+  const pixelWidth = Math.max(1, Math.round(rawW * scale));
+  const pixelHeight = Math.max(1, Math.round(rawH * scale));
+  const effectiveDpi = Math.max(1, Math.round(dpi * scale));
   return {
-    pixelWidth: Math.max(1, Math.round(w * scale)),
-    pixelHeight: Math.max(1, Math.round(h * scale))
+    pixelWidth,
+    pixelHeight,
+    requestedDpi: Math.round(dpi),
+    effectiveDpi,
+    capped: scale < 0.9999
   };
 }
 
@@ -78,7 +97,7 @@ export interface CreateBitmapNotebookOptions {
 }
 
 /** Default resolution for new Bitmap Notebooks when no DPI is supplied. */
-export const DEFAULT_BITMAP_DPI = 100;
+export const DEFAULT_BITMAP_DPI = 75;
 
 export function createBitmapNotebook(opts: CreateBitmapNotebookOptions): BitmapNotebook {
   const page = createBlankBitmapPage("Page 1", opts.initialImageDataUrl ?? "");
@@ -291,7 +310,7 @@ export function updatePageLayer(
   patch: Partial<
     Pick<
       BitmapLayer,
-      "visible" | "locked" | "opacity" | "blendMode" | "imageDataUrl" | "name" | "maskDataUrl" | "maskEnabled"
+      "visible" | "locked" | "opacity" | "blendMode" | "imageDataUrl" | "name" | "maskDataUrl" | "maskEnabled" | "layerStyles" | "storageFormat"
     >
   >
 ): BitmapNotebook {
@@ -1526,7 +1545,7 @@ export function compositePageLayers(
 // --- Fast Browser Offscreen Canvas Cache (Surface Pro 4 optimized) ---
 
 interface DecodedImageEntry {
-  img: HTMLImageElement;
+  img: HTMLImageElement | HTMLCanvasElement;
   loaded: boolean;
 }
 
@@ -1545,9 +1564,33 @@ interface LiveLayerOverride {
 }
 
 const imageCache = new Map<string, DecodedImageEntry>();
+/** Retains the last decoded frame per layerId so Undo/Redo async decode never flashes blank. */
+const lastDecodedLayerFrame = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const compositeCache = new Map<string, CompositeCacheEntry>();
 const readyListeners = new Set<() => void>();
 let liveOverride: LiveLayerOverride | null = null;
+
+/**
+ * Synchronously prime the decoded image cache from an already-rendered offscreen canvas
+ * BEFORE clearing liveOverride on pen-up / tool commit — eliminates the async img.onload flicker.
+ */
+export function primeBitmapLayerCache(
+  dataUrl: string,
+  sourceCanvas: HTMLCanvasElement,
+  layerId?: string
+): void {
+  if (!dataUrl || !sourceCanvas || typeof document === "undefined") return;
+  const snap = document.createElement("canvas");
+  snap.width = Math.max(1, sourceCanvas.width);
+  snap.height = Math.max(1, sourceCanvas.height);
+  const sctx = snap.getContext("2d");
+  if (!sctx) return;
+  sctx.drawImage(sourceCanvas, 0, 0);
+  imageCache.set(dataUrl, { img: snap, loaded: true });
+  if (layerId) {
+    lastDecodedLayerFrame.set(layerId, snap);
+  }
+}
 
 export function subscribeBitmapCacheReady(listener: () => void): () => void {
   readyListeners.add(listener);
@@ -1581,17 +1624,25 @@ export function invalidateNotebookComposite(notebookId?: string): void {
   }
 }
 
-function getOrLoadImage(dataUrl: string): HTMLImageElement | null {
+function getOrLoadImage(
+  dataUrl: string,
+  fallbackLayerKey?: string
+): HTMLImageElement | HTMLCanvasElement | null {
   if (!dataUrl || typeof Image === "undefined") return null;
   const existing = imageCache.get(dataUrl);
   if (existing) {
-    return existing.loaded ? existing.img : null;
+    if (existing.loaded) {
+      if (fallbackLayerKey) lastDecodedLayerFrame.set(fallbackLayerKey, existing.img);
+      return existing.img;
+    }
+    return fallbackLayerKey ? lastDecodedLayerFrame.get(fallbackLayerKey) ?? null : null;
   }
   const img = new Image();
   const entry: DecodedImageEntry = { img, loaded: false };
   imageCache.set(dataUrl, entry);
   img.onload = () => {
     entry.loaded = true;
+    if (fallbackLayerKey) lastDecodedLayerFrame.set(fallbackLayerKey, img);
     compositeCache.clear();
     notifyCacheReady();
   };
@@ -1599,7 +1650,12 @@ function getOrLoadImage(dataUrl: string): HTMLImageElement | null {
     imageCache.delete(dataUrl);
   };
   img.src = dataUrl;
-  return img.complete && img.naturalWidth > 0 ? ((entry.loaded = true), img) : null;
+  if (img.complete && img.naturalWidth > 0) {
+    entry.loaded = true;
+    if (fallbackLayerKey) lastDecodedLayerFrame.set(fallbackLayerKey, img);
+    return img;
+  }
+  return fallbackLayerKey ? lastDecodedLayerFrame.get(fallbackLayerKey) ?? null : null;
 }
 
 function computePageSignature(nb: BitmapNotebook, page: BitmapPage): string {
@@ -1614,7 +1670,8 @@ function computePageSignature(nb: BitmapNotebook, page: BitmapPage): string {
       l.imageDataUrl.slice(-24),
       l.maskEnabled === false ? "M0" : "M1",
       String(l.maskDataUrl?.length ?? 0),
-      (l.maskDataUrl ?? "").slice(-16)
+      (l.maskDataUrl ?? "").slice(-16),
+      hashLayerStyles(l.layerStyles)
     );
   }
   if (liveOverride && liveOverride.notebookId === nb.id && liveOverride.pageId === page.id) {
@@ -1666,13 +1723,14 @@ export function getNotebookCompositeCanvas(notebook: BitmapNotebook): HTMLCanvas
         liveOverride.layerId === layer.id
       );
       const hasActiveMask = Boolean((layer.maskDataUrl || isLiveMask) && layer.maskEnabled !== false);
+      const hasStyles = hasActiveLayerStyles(layer.layerStyles);
 
       ctx.save();
       ctx.globalAlpha = clamp(layer.opacity, 0, 1);
       ctx.globalCompositeOperation = layer.blendMode;
 
-      if (hasActiveMask) {
-        // Composite layer into a temporary canvas and multiply its alpha by the mask's luminance.
+      if (hasActiveMask || hasStyles) {
+        // Composite layer (and optional mask) into a temporary canvas, then apply non-destructive layer styles
         const tmp = document.createElement("canvas");
         tmp.width = canvas.width;
         tmp.height = canvas.height;
@@ -1681,40 +1739,54 @@ export function getNotebookCompositeCanvas(notebook: BitmapNotebook): HTMLCanvas
           if (isLiveColor) {
             tctx.drawImage(liveOverride!.canvas, 0, 0);
           } else if (layer.imageDataUrl) {
-            const img = getOrLoadImage(layer.imageDataUrl);
+            const img = getOrLoadImage(layer.imageDataUrl, layer.id);
             if (img) tctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           }
-          const maskCanvas = document.createElement("canvas");
-          maskCanvas.width = canvas.width;
-          maskCanvas.height = canvas.height;
-          const mctx = maskCanvas.getContext("2d");
-          if (mctx) {
-            if (isLiveMask) {
-              mctx.drawImage(liveOverride!.canvas, 0, 0, canvas.width, canvas.height);
-            } else if (layer.maskDataUrl) {
-              const mImg = getOrLoadImage(layer.maskDataUrl);
-              if (mImg) mctx.drawImage(mImg, 0, 0, canvas.width, canvas.height);
-              else {
-                mctx.fillStyle = "#ffffff";
-                mctx.fillRect(0, 0, canvas.width, canvas.height);
+          if (hasActiveMask) {
+            const maskCanvas = document.createElement("canvas");
+            maskCanvas.width = canvas.width;
+            maskCanvas.height = canvas.height;
+            const mctx = maskCanvas.getContext("2d");
+            if (mctx) {
+              if (isLiveMask) {
+                mctx.drawImage(liveOverride!.canvas, 0, 0, canvas.width, canvas.height);
+              } else if (layer.maskDataUrl) {
+                const mImg = getOrLoadImage(layer.maskDataUrl, layer.id + ":mask");
+                if (mImg) mctx.drawImage(mImg, 0, 0, canvas.width, canvas.height);
+                else {
+                  mctx.fillStyle = "#ffffff";
+                  mctx.fillRect(0, 0, canvas.width, canvas.height);
+                }
               }
+              const lData = tctx.getImageData(0, 0, canvas.width, canvas.height);
+              const mData = mctx.getImageData(0, 0, canvas.width, canvas.height).data;
+              const ld = lData.data;
+              for (let i = 0; i < ld.length; i += 4) {
+                if (ld[i + 3] === 0) continue;
+                const lum = (0.299 * mData[i] + 0.587 * mData[i + 1] + 0.114 * mData[i + 2]) / 255;
+                ld[i + 3] = Math.round(ld[i + 3] * lum);
+              }
+              tctx.putImageData(lData, 0, 0);
             }
-            const lData = tctx.getImageData(0, 0, canvas.width, canvas.height);
-            const mData = mctx.getImageData(0, 0, canvas.width, canvas.height).data;
-            const ld = lData.data;
-            for (let i = 0; i < ld.length; i += 4) {
-              if (ld[i + 3] === 0) continue;
-              const lum = (0.299 * mData[i] + 0.587 * mData[i + 1] + 0.114 * mData[i + 2]) / 255;
-              ld[i + 3] = Math.round(ld[i + 3] * lum);
-            }
-            tctx.putImageData(lData, 0, 0);
           }
-          ctx.drawImage(tmp, 0, 0);
+          const finalLayerCanvas = hasStyles
+            ? renderStyledBitmapLayer(
+                tmp,
+                layer.layerStyles,
+                isLiveColor || isLiveMask
+                  ? undefined
+                  : {
+                      layerId: layer.id,
+                      srcRevision: `${layer.imageDataUrl.length}:${layer.imageDataUrl.slice(-24)}:${layer.maskEnabled === false ? "0" : "1"}:${(layer.maskDataUrl ?? "").slice(-16)}`
+                    }
+              )
+            : tmp;
+          ctx.drawImage(finalLayerCanvas, 0, 0);
         }
       } else if (isLiveColor) {
         ctx.drawImage(liveOverride!.canvas, 0, 0);
       } else if (layer.imageDataUrl) {
-        const img = getOrLoadImage(layer.imageDataUrl);
+        const img = getOrLoadImage(layer.imageDataUrl, layer.id);
         if (img) {
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         }
@@ -2561,7 +2633,8 @@ export function mergePageLayerDown(
     blendMode: "source-over",
     imageDataUrl: mergedDataUrl,
     maskDataUrl: undefined,
-    maskEnabled: undefined
+    maskEnabled: undefined,
+    layerStyles: undefined
   };
   const layers = page.layers
     .filter((_, i) => i !== idx)

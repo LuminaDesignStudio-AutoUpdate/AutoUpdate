@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import type { AnchorPoint, BitmapBlendMode, VectorPath } from "../types/document";
 import { BITMAP_BLEND_MODE_LABELS, getActiveLayer, getActivePage } from "../core/bitmapEngine";
+import { hasActiveLayerStyles } from "../core/bitmapLayerStyles";
 import type { EditorStore } from "../state/editorStore";
 import { buildLayerTree, type LayerGroupNode, type LayerTreeNode } from "../core/layersTree";
 import { getPathBounds } from "../core/math";
@@ -425,6 +426,20 @@ const BitmapNotebookLayersView: React.FC<{ store: EditorStore }> = ({ store }) =
                     }}
                   >
                     {layer.maskEnabled === false ? "M✕" : "M"}
+                  </button>
+                )}
+                {hasActiveLayerStyles(layer.layerStyles) && (
+                  <button
+                    type="button"
+                    className="mini-btn fx-badge"
+                    title="Active Layer Styles (click to edit in Bitmap Studio)"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      store.setActiveBitmapLayer(layer.id);
+                      window.dispatchEvent(new Event("lumina:open-layer-styles"));
+                    }}
+                  >
+                    fx
                   </button>
                 )}
                 {renamingLayerId === layer.id ? (

@@ -2,8 +2,19 @@ import { propsEqualIgnoringViewport } from "./memoCompare";
 import React, { useEffect, useRef, useState } from "react";
 import type { EditorStore } from "../state/editorStore";
 import { ARTBOARD_PRESETS, formatPresetLabel } from "../core/presets";
+import {
+  checkLargeFormatDpiGuard,
+  DEFAULT_CUSTOM_ARTBOARD_DPI
+} from "../core/customArtboardDpi";
+import {
+  clearRecentFiles,
+  loadRecentFiles,
+  recordRecentFile,
+  type RecentFileEntry
+} from "../core/recentFiles";
+import { PX_PER_INCH } from "../core/units";
 import { pxToUnitInput, unitToPx } from "../core/units";
-import { exportArtworkFile, exportFlattenedEpsFile, importArtworkFile, openProjectFile, saveProject } from "../bridge/files";
+import { exportArtworkFile, exportFlattenedEpsFile, importArtworkFile, openProjectFile, openProjectFileAtPath, saveProject } from "../bridge/files";
 import {
   baseNameOf,
   browserPickerAvailable,
@@ -97,7 +108,8 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
   const isCustom = store.doc.artboard.presetId === "custom";
   const [customW, setCustomW] = useState(() => String(pxToUnitInput(store.doc.artboard.width, unit)));
   const [customH, setCustomH] = useState(() => String(pxToUnitInput(store.doc.artboard.height, unit)));
-  const [customDpi, setCustomDpi] = useState(() => String(store.doc.artboard.dpi || 100));
+  const [customDpi, setCustomDpi] = useState(() => String(store.doc.artboard.dpi || DEFAULT_CUSTOM_ARTBOARD_DPI));
+  const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(() => loadRecentFiles());
   const [flattenOpen, setFlattenOpen] = useState(false);
 
   useEffect(() => {
@@ -106,7 +118,7 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
   }, [store.doc.artboard.width, store.doc.artboard.height, unit]);
 
   useEffect(() => {
-    setCustomDpi(String(store.doc.artboard.dpi || 100));
+    setCustomDpi(String(store.doc.artboard.dpi || DEFAULT_CUSTOM_ARTBOARD_DPI));
   }, [store.doc.artboard.dpi, store.doc.artboard.presetId]);
 
   const handleApplyCustom = () => {
@@ -116,7 +128,7 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
     const wPx = unitToPx(wVal, unit);
     const hPx = unitToPx(hVal, unit);
     const dpiVal = Number(customDpi);
-    store.setCustomArtboardSize(wPx, hPx, Number.isFinite(dpiVal) && dpiVal > 0 ? dpiVal : 100);
+    store.setCustomArtboardSize(wPx, hPx, Number.isFinite(dpiVal) && dpiVal > 0 ? dpiVal : DEFAULT_CUSTOM_ARTBOARD_DPI);
     onFitView?.(wPx, hPx);
   };
 
@@ -218,10 +230,29 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
       if (res) {
         store.loadDocument(res.doc, `Opened ${res.source}`);
         rememberOpenedFile(res.path ?? res.source, Boolean(res.path));
+        setRecentFiles(recordRecentFile(res.path ?? res.source, Boolean(res.path)));
         onFitView?.(res.doc.artboard.width, res.doc.artboard.height);
       }
     } catch (err) {
       store.setStatusMessage(`Open failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleOpenRecent = async (entry: RecentFileEntry) => {
+    setOpenMenu(null);
+    if (!confirmDiscardIfDirty("open another project")) return;
+    if (!entry.isDesktopPath) {
+      await handleOpen();
+      return;
+    }
+    try {
+      const res = await openProjectFileAtPath(entry.path);
+      store.loadDocument(res.doc, `Opened ${res.source}`);
+      rememberOpenedFile(res.path ?? res.source, Boolean(res.path));
+      setRecentFiles(recordRecentFile(res.path ?? res.source, Boolean(res.path)));
+      onFitView?.(res.doc.artboard.width, res.doc.artboard.height);
+    } catch (err) {
+      store.setStatusMessage(`Could not open recent file: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -396,6 +427,37 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
                 <span>Open Project…</span>
                 <span className="menu-shortcut">.pdf / .json</span>
               </button>
+              {recentFiles.length > 0 && (
+                <>
+                  <div className="window-menu-section-label">Open Recent</div>
+                  {recentFiles.map((rf) => (
+                    <button
+                      key={rf.path}
+                      type="button"
+                      role="menuitem"
+                      className="window-menu-item recent-file-item"
+                      title={rf.path}
+                      onClick={() => void handleOpenRecent(rf)}
+                    >
+                      <span className="window-check" />
+                      <span className="recent-file-name">{rf.name}</span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="window-menu-item reset-item"
+                    onClick={() => {
+                      clearRecentFiles();
+                      setRecentFiles([]);
+                    }}
+                  >
+                    <span className="window-check" />
+                    <span>Clear Recent</span>
+                  </button>
+                  <div className="window-menu-sep" />
+                </>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -486,6 +548,38 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
           </button>
           {openMenu === "view" && (
             <div className="window-dropdown" role="menu" aria-label="View options">
+              <div className="window-menu-section-label">Surface & Ergonomics</div>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={store.comfortableUi}
+                className="window-menu-item"
+                onClick={() => store.setComfortableUi(!store.comfortableUi)}
+              >
+                <span className="window-check">{store.comfortableUi ? "✓" : ""}</span>
+                <span>Comfortable UI (Pen / Touch)</span>
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={store.tabletQuickBar}
+                className="window-menu-item"
+                onClick={() => store.setTabletQuickBar(!store.tabletQuickBar)}
+              >
+                <span className="window-check">{store.tabletQuickBar ? "✓" : ""}</span>
+                <span>Tablet Quick-Bar</span>
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={store.twoFingerTapUndo}
+                className="window-menu-item"
+                onClick={() => store.setTwoFingerTapUndo(!store.twoFingerTapUndo)}
+              >
+                <span className="window-check">{store.twoFingerTapUndo ? "✓" : ""}</span>
+                <span>Two-Finger Tap Undo</span>
+              </button>
+              <div className="window-menu-sep" />
               <div className="window-menu-section-label">Canvas & Snapping</div>
               <button
                 type="button"
@@ -826,10 +920,27 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
           type="button"
           className="top-btn"
           onClick={() => setFileDialog("export")}
-          title="Export Artwork (PDF, EPS, SVG, 300 DPI PNG, DXF)"
+          title={`Export Artwork (PDF, EPS, SVG, PNG @ ${store.doc.artboard.dpi || DEFAULT_CUSTOM_ARTBOARD_DPI} DPI, DXF)`}
         >
           Export
         </button>
+        {(() => {
+          const ab = store.doc.artboard;
+          const abDpi = ab.dpi || DEFAULT_CUSTOM_ARTBOARD_DPI;
+          const wIn = ab.width / PX_PER_INCH;
+          const hIn = ab.height / PX_PER_INCH;
+          const pxW = Math.max(1, Math.round(wIn * abDpi));
+          const pxH = Math.max(1, Math.round(hIn * abDpi));
+          const fmtDim = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+          return (
+            <span
+              className="print-size-readout"
+              title={`Export print dimensions: ${fmtDim(wIn)} × ${fmtDim(hIn)} in at ${abDpi} DPI (${pxW} × ${pxH} px)`}
+            >
+              {fmtDim(wIn)}×{fmtDim(hIn)} in @ {abDpi} DPI ({pxW}×{pxH} px)
+            </span>
+          );
+        })()}
       </div>
 
       {store.studioMode === "vector" &&
@@ -948,6 +1059,43 @@ const TopBarImpl: React.FC<TopBarProps> = ({ store, panelLayout, onFitView, onOp
             >
               Apply
             </button>
+            {(() => {
+              const wVal = parseFloat(customW);
+              const hVal = parseFloat(customH);
+              const dVal = parseFloat(customDpi);
+              if (!Number.isFinite(wVal) || !Number.isFinite(hVal) || !Number.isFinite(dVal)) return null;
+              const guard = checkLargeFormatDpiGuard(
+                unitToPx(wVal, unit),
+                unitToPx(hVal, unit),
+                dVal
+              );
+              if (!guard.triggered) return null;
+              return (
+                <div className="large-format-dpi-guard" role="status" title={guard.message}>
+                  <span className="lfdg-text">Large format (&gt;36 in):</span>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => {
+                      setCustomDpi("150");
+                      store.setCustomArtboardSize(unitToPx(wVal, unit), unitToPx(hVal, unit), 150);
+                    }}
+                  >
+                    Set 150 DPI
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => {
+                      setCustomDpi("75");
+                      store.setCustomArtboardSize(unitToPx(wVal, unit), unitToPx(hVal, unit), 75);
+                    }}
+                  >
+                    Set 75 DPI
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>

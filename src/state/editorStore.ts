@@ -74,6 +74,7 @@ import {
   deletePageLayer,
   duplicateNotebookPage,
   DEFAULT_BITMAP_DPI,
+  primeBitmapLayerCache,
   getActiveLayer,
   getActivePage,
   getBrushPreset,
@@ -88,6 +89,9 @@ import {
   updatePageLayer
 } from "../core/bitmapEngine";
 import { loadCustomArtboardDpi, saveCustomArtboardDpi } from "../core/customArtboardDpi";
+import { hasActiveLayerStyles, renderStyledBitmapLayer } from "../core/bitmapLayerStyles";
+import { loadTwoFingerTapUndoEnabled, saveTwoFingerTapUndoEnabled } from "../core/touchGestures";
+import type { BitmapLayerStyles } from "../types/document";
 import { applyBitmapAdjustmentsToRgba, type BitmapAdjustmentParams } from "../core/bitmapAdjustments";
 import {
   applyFlattenVectorsToBitmap,
@@ -344,6 +348,42 @@ export function useEditorStore() {
 
   // Tool & surface options
   const [penOnlyDraw, setPenOnlyDraw] = useState(false);
+  const [twoFingerTapUndo, setTwoFingerTapUndoState] = useState<boolean>(() => loadTwoFingerTapUndoEnabled());
+  const setTwoFingerTapUndo = useCallback((enabled: boolean) => {
+    setTwoFingerTapUndoState(enabled);
+    saveTwoFingerTapUndoEnabled(enabled);
+  }, []);
+  const [comfortableUi, setComfortableUiState] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("lumina:comfortableUi") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const setComfortableUi = useCallback((enabled: boolean) => {
+    setComfortableUiState(enabled);
+    try {
+      window.localStorage.setItem("lumina:comfortableUi", enabled ? "true" : "false");
+    } catch {
+      // ignore
+    }
+  }, []);
+  const [tabletQuickBar, setTabletQuickBarState] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("lumina:tabletQuickBar") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const setTabletQuickBar = useCallback((enabled: boolean) => {
+    setTabletQuickBarState(enabled);
+    try {
+      window.localStorage.setItem("lumina:tabletQuickBar", enabled ? "true" : "false");
+    } catch {
+      // ignore
+    }
+  }, []);
+  const [bitmapEyedropperScope, setBitmapEyedropperScope] = useState<"all" | "notebook">("all");
   const [pencilSmoothing, setPencilSmoothing] = useState(7);
   const [showGrid, setShowGrid] = useState(false);
   const [snapToGrid, setSnapToGrid] = useState(false);
@@ -2079,14 +2119,15 @@ export function useEditorStore() {
       switchToBitmap?: boolean;
     }) => {
       const existingCount = Object.keys(doc.bitmapNotebooks ?? {}).length;
-      const defaultPx = computeDefaultNotebookPixelSize(doc.artboard.width, doc.artboard.height);
+      const targetDpi = doc.artboard.dpi || DEFAULT_BITMAP_DPI;
+      const defaultPx = computeDefaultNotebookPixelSize(doc.artboard.width, doc.artboard.height, targetDpi);
       const pixelWidth = opts?.pixelWidth ?? defaultPx.pixelWidth;
       const pixelHeight = opts?.pixelHeight ?? defaultPx.pixelHeight;
       const nb = createBitmapNotebook({
         name: opts?.name?.trim() || `Notebook ${existingCount + 1}`,
         pixelWidth,
         pixelHeight,
-        dpi: doc.artboard.dpi || DEFAULT_BITMAP_DPI,
+        dpi: opts?.pixelWidth || opts?.pixelHeight ? targetDpi : defaultPx.effectiveDpi,
         initialImageDataUrl: opts?.initialImageDataUrl
       });
       const bounds: Rect = opts?.boundsRect ?? {
@@ -2375,8 +2416,43 @@ export function useEditorStore() {
     [updateActiveBitmapNotebook]
   );
   const updateBitmapLayer = useCallback(
-    (layerId: string, patch: Partial<Pick<BitmapLayer, "visible" | "locked" | "opacity" | "blendMode" | "imageDataUrl" | "name">>) =>
-      updateActiveBitmapNotebook((nb) => updatePageLayer(nb, layerId, patch)),
+    (
+      layerId: string,
+      patch: Partial<Pick<BitmapLayer, "visible" | "locked" | "opacity" | "blendMode" | "imageDataUrl" | "name" | "layerStyles">>
+    ) => updateActiveBitmapNotebook((nb) => updatePageLayer(nb, layerId, patch)),
+    [updateActiveBitmapNotebook]
+  );
+
+  /** Live-preview layer style slider drags without spamming Undo history. */
+  const previewBitmapLayerStyles = useCallback(
+    (layerId: string, layerStyles: BitmapLayerStyles | undefined) => {
+      if (!activeBitmapNotebook) return;
+      const nbId = activeBitmapNotebook.id;
+      setHistory((prev) => {
+        const cur = prev.present.bitmapNotebooks?.[nbId];
+        if (!cur) return prev;
+        const nextNb = updatePageLayer(cur, layerId, { layerStyles });
+        return {
+          ...prev,
+          present: {
+            ...prev.present,
+            bitmapNotebooks: {
+              ...(prev.present.bitmapNotebooks ?? {}),
+              [nbId]: nextNb
+            }
+          }
+        };
+      });
+      invalidateNotebookComposite(nbId);
+    },
+    [activeBitmapNotebook]
+  );
+
+  /** Commit layer style changes as a single undoable history entry. */
+  const commitBitmapLayerStyles = useCallback(
+    (layerId: string, layerStyles: BitmapLayerStyles | undefined, label = "Update layer styles") => {
+      updateActiveBitmapNotebook((nb) => updatePageLayer(nb, layerId, { layerStyles }), label);
+    },
     [updateActiveBitmapNotebook]
   );
   const setActiveBitmapLayer = useCallback(
@@ -2427,16 +2503,20 @@ export function useEditorStore() {
             lctx.putImageData(ld, 0, 0);
           }
         }
+        const styled = hasActiveLayerStyles(layer.layerStyles)
+          ? renderStyledBitmapLayer(lc, layer.layerStyles)
+          : lc;
         ctx.save();
         ctx.globalAlpha = clamp(layer.opacity, 0, 1);
         ctx.globalCompositeOperation = layer.blendMode;
-        ctx.drawImage(lc, 0, 0);
+        ctx.drawImage(styled, 0, 0);
         ctx.restore();
       };
 
       await drawMasked(lower);
       await drawMasked(upper);
       const mergedUrl = canvas.toDataURL("image/png");
+      primeBitmapLayerCache(mergedUrl, canvas, lower.id);
       commitDoc((prev) => {
         const cur = prev.bitmapNotebooks?.[nb.id];
         if (!cur) return prev;
@@ -2462,6 +2542,7 @@ export function useEditorStore() {
     if (page.layers.length <= 1) return;
     const comp = getNotebookCompositeCanvas(nb);
     const flatUrl = comp ? comp.toDataURL("image/png") : "";
+    if (comp && flatUrl) primeBitmapLayerCache(flatUrl, comp);
     commitDoc((prev) => {
       const cur = prev.bitmapNotebooks?.[nb.id];
       if (!cur) return prev;
@@ -3015,6 +3096,16 @@ export function useEditorStore() {
     reorderBitmapLayer,
     renameBitmapLayer,
     updateBitmapLayer,
+    previewBitmapLayerStyles,
+    commitBitmapLayerStyles,
+    twoFingerTapUndo,
+    setTwoFingerTapUndo,
+    comfortableUi,
+    setComfortableUi,
+    tabletQuickBar,
+    setTabletQuickBar,
+    bitmapEyedropperScope,
+    setBitmapEyedropperScope,
     historyEntries,
     jumpToHistoryIndex,
     bitmapMarquee,
@@ -3200,6 +3291,16 @@ export function useEditorStore() {
     reorderBitmapLayer,
     renameBitmapLayer,
     updateBitmapLayer,
+    previewBitmapLayerStyles,
+    commitBitmapLayerStyles,
+    twoFingerTapUndo,
+    setTwoFingerTapUndo,
+    comfortableUi,
+    setComfortableUi,
+    tabletQuickBar,
+    setTabletQuickBar,
+    bitmapEyedropperScope,
+    setBitmapEyedropperScope,
     historyEntries,
     jumpToHistoryIndex,
     bitmapMarquee,

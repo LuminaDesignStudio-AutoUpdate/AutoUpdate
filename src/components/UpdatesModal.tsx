@@ -5,6 +5,8 @@ import {
   checkForUpdates,
   DEFAULT_UPDATE_REPO,
   fetchExpectedSha256,
+  fetchReleaseHistory,
+  type ReleaseHistoryEntry,
   formatDownloadProgress,
   isCustomUpdateRepo,
   loadSavedUpdateRepo,
@@ -40,6 +42,9 @@ export const UpdatesModal: React.FC<UpdatesModalProps> = ({ onClose, isDirty, on
   const [advancedOpen, setAdvancedOpen] = useState(() => isCustomUpdateRepo(loadSavedUpdateRepo()));
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
+  const [historyReleases, setHistoryReleases] = useState<ReleaseHistoryEntry[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [expandedVersion, setExpandedVersion] = useState<string | null>(null);
   const [phase, setPhase] = useState<SelfUpdatePhase>("idle");
   const [progress, setProgress] = useState<number | null>(null);
   const [selfError, setSelfError] = useState<string | null>(null);
@@ -78,8 +83,19 @@ export const UpdatesModal: React.FC<UpdatesModalProps> = ({ onClose, isDirty, on
     setResult(null);
     setSelfError(null);
     setPhase("idle");
-    const res = await checkForUpdates(LUMINA_VERSION, targetRepo);
+    setHistoryReleases([]);
+    setHistoryError(null);
+    const [res, hist] = await Promise.all([
+      checkForUpdates(LUMINA_VERSION, targetRepo),
+      fetchReleaseHistory(targetRepo)
+    ]);
     setResult(res);
+    if (hist.ok) {
+      setHistoryReleases(hist.releases);
+      setExpandedVersion(hist.releases[0]?.version ?? null);
+    } else {
+      setHistoryError(hist.message);
+    }
     setChecking(false);
   };
 
@@ -183,6 +199,43 @@ export const UpdatesModal: React.FC<UpdatesModalProps> = ({ onClose, isDirty, on
         <div className="updates-current" data-testid="updates-current-version">
           Current version: <strong>v{LUMINA_VERSION}</strong>
         </div>
+        {(historyReleases.length > 0 || historyError) && (
+          <div className="updates-history" data-testid="updates-version-history">
+            <div className="updates-history-title">Version History</div>
+            {historyError && historyReleases.length === 0 ? (
+              <div className="updates-history-empty">{historyError}</div>
+            ) : (
+              <div className="updates-history-list">
+                {historyReleases.map((rel, idx) => {
+                  const isCurrent = rel.version === LUMINA_VERSION;
+                  const isLatest = idx === 0;
+                  const isOpen = expandedVersion === rel.version;
+                  return (
+                    <div key={rel.version} className="updates-history-item">
+                      <button
+                        type="button"
+                        className="updates-history-row"
+                        aria-expanded={isOpen}
+                        onClick={() => setExpandedVersion(isOpen ? null : rel.version)}
+                      >
+                        <span className="updates-history-caret">{isOpen ? "▾" : "▸"}</span>
+                        <span className="updates-history-ver">v{rel.version}</span>
+                        {isCurrent && <span className="updates-badge current">Current</span>}
+                        {isLatest && <span className="updates-badge latest">Latest</span>}
+                      </button>
+                      {isOpen && (
+                        <div className="updates-history-notes">
+                          {rel.notes ? rel.notes : "No release notes provided."}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="file-dialog-note updates-note">
           LUMINA stays fully offline. It only contacts GitHub when you click <strong>Check Now</strong>.
         </div>

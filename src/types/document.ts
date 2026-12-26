@@ -101,6 +101,66 @@ export interface BitmapSelectionMask {
 
 export type BitmapBlendMode = "source-over" | "multiply" | "screen" | "overlay";
 
+export interface BitmapDropShadowStyle {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  offsetX: number;
+  offsetY: number;
+  blur: number;
+}
+
+export type BitmapStrokePosition = "outside" | "center" | "inside";
+
+export interface BitmapStrokeStyle {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  size: number;
+  position: BitmapStrokePosition;
+}
+
+export interface BitmapOuterGlowStyle {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  blur: number;
+  spread: number;
+}
+
+export interface BitmapInnerGlowStyle {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  blur: number;
+}
+
+export interface BitmapColorOverlayStyle {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  blendMode: BitmapBlendMode;
+}
+
+export interface BitmapBevelStyle {
+  enabled: boolean;
+  size: number;
+  angle: number;
+  highlightColor: string;
+  highlightOpacity: number;
+  shadowColor: string;
+  shadowOpacity: number;
+}
+
+export interface BitmapLayerStyles {
+  dropShadow: BitmapDropShadowStyle;
+  stroke: BitmapStrokeStyle;
+  outerGlow: BitmapOuterGlowStyle;
+  innerGlow: BitmapInnerGlowStyle;
+  colorOverlay: BitmapColorOverlayStyle;
+  bevel: BitmapBevelStyle;
+}
+
 export interface BitmapLayer {
   id: string;
   name: string;
@@ -114,6 +174,10 @@ export interface BitmapLayer {
   maskDataUrl?: string;
   /** Whether the layer mask is active when maskDataUrl is present (defaults to true). */
   maskEnabled?: boolean;
+  /** Optional non-destructive bitmap layer styles (Drop Shadow, Stroke, Glows, Color Overlay, Bevel). */
+  layerStyles?: BitmapLayerStyles;
+  /** Optional forward-compatible pixel storage format hint ("flat" | "tiled-512"). */
+  storageFormat?: "flat" | "tiled-512";
 }
 
 export interface BitmapPage {

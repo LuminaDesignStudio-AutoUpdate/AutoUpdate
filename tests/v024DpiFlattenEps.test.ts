@@ -49,31 +49,31 @@ function rect(x: number, y: number, name = "Rect") {
   return { ...p, name, style: { ...p.style, fill: p.style.fill ?? "#336699" } };
 }
 
-describe("Proposal 2 — bitmap default DPI 100 + custom artboard DPI", () => {
-  it("DEFAULT_BITMAP_DPI is 100 and createBitmapNotebook defaults to 100", () => {
-    expect(DEFAULT_BITMAP_DPI).toBe(100);
+describe("Proposal 2 — bitmap default DPI 75 + custom artboard DPI", () => {
+  it("DEFAULT_BITMAP_DPI is 75 and createBitmapNotebook defaults to 75", () => {
+    expect(DEFAULT_BITMAP_DPI).toBe(75);
     const nb = createBitmapNotebook({ pixelWidth: 100, pixelHeight: 50 });
-    expect(nb.dpi).toBe(100);
+    expect(nb.dpi).toBe(75);
     const explicit = createBitmapNotebook({ pixelWidth: 100, pixelHeight: 50, dpi: 300 });
     expect(explicit.dpi).toBe(300);
   });
 
-  it("custom artboard DPI defaults to 100 and persists the last-used value", () => {
-    expect(DEFAULT_CUSTOM_ARTBOARD_DPI).toBe(100);
-    expect(loadCustomArtboardDpi()).toBe(100);
+  it("custom artboard DPI defaults to 75 and persists the last-used value", () => {
+    expect(DEFAULT_CUSTOM_ARTBOARD_DPI).toBe(75);
+    expect(loadCustomArtboardDpi()).toBe(75);
     expect(saveCustomArtboardDpi(150)).toBe(150);
     expect(localStorage.getItem(CUSTOM_ARTBOARD_DPI_KEY)).toBe("150");
     expect(loadCustomArtboardDpi()).toBe(150);
   });
 
-  it("clamps custom DPI to 36..600 and falls back to 100 for invalid values", () => {
+  it("clamps custom DPI to 36..600 and falls back to 75 for invalid values", () => {
     expect(clampCustomArtboardDpi(10)).toBe(36);
     expect(clampCustomArtboardDpi(1200)).toBe(600);
     expect(clampCustomArtboardDpi(149.6)).toBe(150);
-    expect(clampCustomArtboardDpi("abc")).toBe(100);
-    expect(clampCustomArtboardDpi(0)).toBe(100);
+    expect(clampCustomArtboardDpi("abc")).toBe(75);
+    expect(clampCustomArtboardDpi(0)).toBe(75);
     localStorage.setItem(CUSTOM_ARTBOARD_DPI_KEY, "not-a-number");
-    expect(loadCustomArtboardDpi()).toBe(100);
+    expect(loadCustomArtboardDpi()).toBe(75);
     localStorage.setItem(CUSTOM_ARTBOARD_DPI_KEY, "5000");
     expect(loadCustomArtboardDpi()).toBe(600);
   });

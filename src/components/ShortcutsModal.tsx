@@ -69,16 +69,20 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ]
   },
   {
-    title: "Bitmap Studio",
+    title: "Bitmap Mode & Touch Gestures",
     items: [
-      { label: "Brush / Eraser / Fill", keys: ["B", "E", "K"] },
-      { label: "Lasso / Magic Wand / Move", keys: ["L", "W", "V"] },
-      { label: "Eyedropper (or hold with Brush/Fill)", keys: ["I", "Alt"] },
+      { label: "Move / Manipulate Layer", keys: ["V"] },
+      { label: "Brush / Eraser / Fill", keys: ["B", "E", "G"] },
+      { label: "Eyedropper (or hold Alt on Brush/Fill)", keys: ["I"] },
+      { label: "Marquee / Lasso / Magic Wand", keys: ["M", "L", "W"] },
+      { label: "Crop / Clone Stamp / Heal / Retouch", keys: ["C", "S", "J", "R"] },
+      { label: "Bitmap Type Tool", keys: ["T"] },
       { label: "Resize Brush / Eraser", keys: ["[", "]"] },
       { label: "Adjust Brush Hardness", keys: ["Shift", "[ / ]"] },
-      { label: "Set Opacity (1–9, 0 = 100%, or 2 digits)", keys: ["1–0"] },
-      { label: "Deselect Raster Mask", keys: ["Ctrl", "D"] },
-      { label: "Clear Selected Pixels", keys: ["Del"] }
+      { label: "Swap / Reset FG & BG Colors", keys: ["X", "D"] },
+      { label: "Surface Pen Back-End Eraser", keys: ["Flip Pen"] },
+      { label: "Two-Finger Tap Undo / Three-Finger Redo", keys: ["2-Tap", "3-Tap"] },
+      { label: "Deselect / Clear Selected Pixels", keys: ["Ctrl+D", "Del"] }
     ]
   },
   {

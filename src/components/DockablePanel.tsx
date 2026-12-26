@@ -6,6 +6,7 @@ import {
   type PanelGroup,
   type PanelId
 } from "../state/panelLayout";
+import { resolvePanelDropPosition, shouldHandlePanelPointer } from "../core/panelDrag";
 
 interface DockablePanelProps {
   group: PanelGroup;
@@ -177,9 +178,15 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
 
     const el = sectionRef.current;
     if (!el) return;
+    const captureTarget = e.currentTarget;
+    const activePointerId = e.pointerId;
+    try { captureTarget.setPointerCapture(activePointerId); } catch {}
+
     const rect = el.getBoundingClientRect();
     const startX = e.clientX;
     const startY = e.clientY;
+    let lastClientX = e.clientX;
+    let lastClientY = e.clientY;
     const origLeft = rect.left;
     const origTop = rect.top;
     const origWidth = rect.width;
@@ -197,14 +204,41 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
       dropLine = showDockDropLine(null, dropLine);
     };
 
+    const cleanupVisuals = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      try { captureTarget.releasePointerCapture(activePointerId); } catch {}
+      clearHighlight();
+      if (placeholder) {
+        placeholder.remove();
+        placeholder = null;
+      }
+      el.style.transform = "";
+      el.style.margin = "";
+      el.style.pointerEvents = "";
+      el.classList.remove("panel-dragging");
+      if (group.docked) {
+        el.style.position = "";
+        el.style.left = "";
+        el.style.top = "";
+        el.style.width = "";
+        el.style.zIndex = "";
+      } else {
+        el.style.zIndex = String(group.zIndex);
+      }
+    };
+
     const onPointerMove = (ev: PointerEvent) => {
+      if (!shouldHandlePanelPointer(activePointerId, ev.pointerId)) return;
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
       if (!moved && Math.hypot(dx, dy) < 5) return;
 
       if (!moved) {
         moved = true;
-        // Promote docked panel to fixed positioning immediately so it is NEVER clipped by sidebar overflow!
         if (group.docked && el.parentElement) {
           placeholder = document.createElement("div");
           placeholder.className = "panel-drag-placeholder";
@@ -223,7 +257,6 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
 
       el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
 
-      // Temporarily disable pointer events on dragged panel to hit-test drop targets beneath
       el.style.pointerEvents = "none";
       const reorder = findDockReorderTarget(ev.clientX, ev.clientY, group.id);
       const hit = reorder ? null : findDropTargetGroupId(ev.clientX, ev.clientY, group.id);
@@ -240,41 +273,37 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
       }
     };
 
+    const onPointerCancel = (ev: PointerEvent) => {
+      if (!shouldHandlePanelPointer(activePointerId, ev.pointerId)) return;
+      cleanupVisuals();
+    };
+
     const onPointerUp = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+      if (!shouldHandlePanelPointer(activePointerId, ev.pointerId)) return;
+
+      const resolved = resolvePanelDropPosition({
+        eventClientX: ev.clientX,
+        eventClientY: ev.clientY,
+        lastClientX,
+        lastClientY,
+        offsetX: startX - origLeft,
+        offsetY: startY - origTop,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        panelWidth: origWidth || 270
+      });
 
       let targetId: string | null = null;
       let dropReorder: DockReorderHit | null = null;
       if (moved) {
         el.style.pointerEvents = "none";
-        dropReorder = findDockReorderTarget(ev.clientX, ev.clientY, group.id);
-        targetId = dropReorder ? null : findDropTargetGroupId(ev.clientX, ev.clientY, group.id)?.id ?? null;
+        dropReorder = findDockReorderTarget(resolved.clientX, resolved.clientY, group.id);
+        targetId = dropReorder ? null : findDropTargetGroupId(resolved.clientX, resolved.clientY, group.id)?.id ?? null;
         el.style.pointerEvents = "";
       }
-      const inRightDock = isInsideRightDock(ev.clientX, ev.clientY);
+      const inRightDock = isInsideRightDock(resolved.clientX, resolved.clientY);
 
-      clearHighlight();
-      if (placeholder) {
-        placeholder.remove();
-        placeholder = null;
-      }
-
-      // Restore inline drag overrides cleanly
-      el.style.transform = "";
-      el.style.margin = "";
-      el.classList.remove("panel-dragging");
-      if (group.docked) {
-        el.style.position = "";
-        el.style.left = "";
-        el.style.top = "";
-        el.style.width = "";
-        el.style.zIndex = "";
-      } else {
-        el.style.zIndex = String(group.zIndex);
-      }
-
+      cleanupVisuals();
       if (!moved) return;
 
       if (dropReorder) {
@@ -287,38 +316,39 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
         return;
       }
 
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      const dropX = Math.max(8, Math.min(window.innerWidth - 270, origLeft + dx));
-      const dropY = Math.max(46, Math.min(window.innerHeight - 60, origTop + dy));
-
+      const dx = resolved.clientX - startX;
       if (group.docked) {
-        // Only undock when dragged horizontally out of the right rail; vertical drags inside
-        // the dock (reordering) never float the panel.
         if (Math.abs(dx) > 28 && !inRightDock) {
-          onMoveGroup(group.id, dropX, dropY, false);
+          onMoveGroup(group.id, resolved.x, resolved.y, false);
         }
       } else {
-        const nearRightRail = ev.clientX >= window.innerWidth - 260;
-        onMoveGroup(group.id, dropX, dropY, nearRightRail);
+        const nearRightRail = resolved.clientX >= window.innerWidth - 260;
+        onMoveGroup(group.id, resolved.x, resolved.y, nearRightRail);
       }
     };
 
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
   };
 
   // Drag an individual tab chip in a multi-tab group to tear out or merge into another window
   const handleTabPointerDown = (e: React.PointerEvent<HTMLDivElement>, tabId: PanelId) => {
     if ((e.target as HTMLElement).closest("button")) return;
     if (e.button !== 0) return;
+    e.preventDefault();
     e.stopPropagation();
     onFocusGroup(group.id);
     onSelectTab(group.id, tabId);
 
+    const captureTarget = e.currentTarget;
+    const activePointerId = e.pointerId;
+    try { captureTarget.setPointerCapture(activePointerId); } catch {}
+
     const startX = e.clientX;
     const startY = e.clientY;
+    let lastClientX = e.clientX;
+    let lastClientY = e.clientY;
     let torn = false;
     let ghost: HTMLDivElement | null = null;
     let highlightedTarget: HTMLElement | null = null;
@@ -332,10 +362,25 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
       dropLine = showDockDropLine(null, dropLine);
     };
 
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      try { captureTarget.releasePointerCapture(activePointerId); } catch {}
+      clearHighlight();
+      if (ghost) {
+        ghost.remove();
+        ghost = null;
+      }
+    };
+
     const onPointerMove = (ev: PointerEvent) => {
+      if (!shouldHandlePanelPointer(activePointerId, ev.pointerId)) return;
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      if (!torn && Math.hypot(dx, dy) < 24) return;
+      if (!torn && Math.hypot(dx, dy) < 12) return;
 
       if (!torn) {
         torn = true;
@@ -349,8 +394,6 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
         ghost.style.top = `${ev.clientY - 14}px`;
       }
 
-      // For tab drags the source group's own top/bottom edges are valid reorder slots
-      // (the torn-out tab becomes its own docked group next to it).
       const reorder = findDockReorderTarget(ev.clientX, ev.clientY, "");
       const hit = reorder ? null : findDropTargetGroupId(ev.clientX, ev.clientY, group.id);
       dropLine = showDockDropLine(reorder, dropLine);
@@ -364,37 +407,48 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
       }
     };
 
+    const onPointerCancel = (ev: PointerEvent) => {
+      if (!shouldHandlePanelPointer(activePointerId, ev.pointerId)) return;
+      cleanup();
+    };
+
     const onPointerUp = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
-      clearHighlight();
-      if (ghost) {
-        ghost.remove();
-        ghost = null;
-      }
+      if (!shouldHandlePanelPointer(activePointerId, ev.pointerId)) return;
+      cleanup();
       if (!torn) return;
 
-      const reorder = findDockReorderTarget(ev.clientX, ev.clientY, "");
+      const resolved = resolvePanelDropPosition({
+        eventClientX: ev.clientX,
+        eventClientY: ev.clientY,
+        lastClientX,
+        lastClientY,
+        offsetX: 40,
+        offsetY: 16,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        panelWidth: 270
+      });
+
+      const reorder = findDockReorderTarget(resolved.clientX, resolved.clientY, "");
       if (reorder) {
         onInsertTornTabIntoDock(group.id, tabId, reorder.targetGroupId, reorder.position);
         return;
       }
-      const hit = findDropTargetGroupId(ev.clientX, ev.clientY, group.id);
+      const hit = findDropTargetGroupId(resolved.clientX, resolved.clientY, group.id);
       if (hit) {
         onMergeIntoGroup(group.id, hit.id, tabId);
         return;
       }
 
-      const dropX = Math.max(8, Math.min(window.innerWidth - 270, ev.clientX - 40));
-      const dropY = Math.max(46, Math.min(window.innerHeight - 60, ev.clientY - 16));
-      const nearRightRail = isInsideRightDock(ev.clientX, ev.clientY) || (ev.clientX >= window.innerWidth - 260 && !group.docked);
-      onTearOutTab(group.id, tabId, dropX, dropY, nearRightRail);
+      const nearRightRail =
+        isInsideRightDock(resolved.clientX, resolved.clientY) ||
+        (resolved.clientX >= window.innerWidth - 260 && !group.docked);
+      onTearOutTab(group.id, tabId, resolved.x, resolved.y, nearRightRail);
     };
 
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
   };
 
   // Drag-to-resize handles for floating windows (enforcing default size as minimum floor)
@@ -409,6 +463,10 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
 
     const el = sectionRef.current;
     if (!el) return;
+    const captureTarget = e.currentTarget;
+    const activePointerId = e.pointerId;
+    try { captureTarget.setPointerCapture(activePointerId); } catch {}
+
     const rect = el.getBoundingClientRect();
     const minSize = getGroupMinSize(group);
     const startX = e.clientX;
@@ -418,7 +476,15 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
     let nextW = startW;
     let nextH: number | null = group.height;
 
+    const cleanupResize = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      try { captureTarget.releasePointerCapture(activePointerId); } catch {}
+    };
+
     const onPointerMove = (ev: PointerEvent) => {
+      if (!shouldHandlePanelPointer(activePointerId, ev.pointerId)) return;
       if (dir === "e" || dir === "se") {
         const maxW = Math.max(minSize.width, window.innerWidth - rect.left - 12);
         nextW = Math.max(minSize.width, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
@@ -431,16 +497,22 @@ export const DockablePanel: React.FC<DockablePanelProps> = ({
       }
     };
 
-    const onPointerUp = () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+    const onPointerCancel = (ev: PointerEvent) => {
+      if (!shouldHandlePanelPointer(activePointerId, ev.pointerId)) return;
+      cleanupResize();
+      el.style.width = `${startW}px`;
+      el.style.height = group.height ? `${group.height}px` : "";
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (!shouldHandlePanelPointer(activePointerId, ev.pointerId)) return;
+      cleanupResize();
       onResizeGroup(group.id, nextW, nextH);
     };
 
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
   };
 
   const floatingStyle: React.CSSProperties | undefined = group.docked

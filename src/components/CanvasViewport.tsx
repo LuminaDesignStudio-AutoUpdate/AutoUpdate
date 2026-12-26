@@ -34,7 +34,16 @@ import {
   hitTestOuterCornerRotate,
   type TransformHandleId
 } from "../core/hitTest";
-import { cloneFillGradient } from "../core/eyedropper";
+import { cloneFillGradient, sampleUnifiedColorAtPoint } from "../core/eyedropper";
+import {
+  classifyMultiTouchTap,
+  CONTEXT_MENU_SUPPRESS_MS,
+  getPointerHitMultiplier,
+  isPenEraserEvent,
+  registerTouchDown,
+  registerTouchMove,
+  type TouchTapTracker
+} from "../core/touchGestures";
 import {
   computeResizeTransform,
   computeShapeDrag,
@@ -111,12 +120,11 @@ import {
   getActiveLayer,
   getActivePage,
   getBrushPreset,
-  getNotebookCompositeCanvas,
   hexToRgbaBytes,
   loadLayerToCanvas,
   notebookPixelToWorld,
   paintStrokeSegmentWithSymmetry,
-  samplePixelRgba,
+  primeBitmapLayerCache,
   setLiveBitmapLayerOverride,
   subscribeBitmapCacheReady,
   translateLayerRgba,
@@ -527,12 +535,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   const dragRef = useRef<DragSession | null>(null);
   const touchPointsRef = useRef<Map<number, Vec2>>(new Map());
-  const touchTapRef = useRef<{
-    startTime: number;
-    maxCount: number;
-    moved: boolean;
-    starts: Map<number, Vec2>;
-  } | null>(null);
+  const touchTapRef = useRef<TouchTapTracker | null>(null);
+  const suppressContextMenuUntilRef = useRef<number>(0);
+  const penEraserActiveRef = useRef<boolean>(false);
   const draggingGuideRef = useRef<DraggingGuidePreview | null>(null);
   const pinchRef = useRef<{
     startDist: number;
@@ -1892,11 +1897,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     rawWorld: Vec2,
     screen: Vec2,
     shift: boolean,
-    zoom: number
+    zoom: number,
+    pointerType = "mouse"
   ) => {
     const s = storeRef.current;
-    const anchorTol = ANCHOR_HIT_PX / zoom;
-    const handleTol = HANDLE_HIT_PX / zoom;
+    const hitMult = getPointerHitMultiplier(pointerType);
+    const anchorTol = (ANCHOR_HIT_PX * hitMult) / zoom;
+    const handleTol = (HANDLE_HIT_PX * hitMult) / zoom;
 
     // 0. Live corner widgets (same priority tier as handles)
     const corners = getLiveCorners(s.doc, s.selectedPathIds, s.selectedAnchors);
@@ -2059,11 +2066,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     rawWorld: Vec2,
     screen: Vec2,
     zoom: number,
-    onlyIfHit: boolean
+    onlyIfHit: boolean,
+    pointerType = "mouse"
   ): boolean => {
     const s = storeRef.current;
-    const anchorTol = ANCHOR_HIT_PX / zoom;
-    const handleTol = HANDLE_HIT_PX / zoom;
+    const hitMult = getPointerHitMultiplier(pointerType);
+    const anchorTol = (ANCHOR_HIT_PX * hitMult) / zoom;
+    const handleTol = (HANDLE_HIT_PX * hitMult) / zoom;
 
     // Handles: any visible handle on selected paths, plus hovered anchors' handles.
     const keys = displayedHandleKeys(true);
@@ -2175,14 +2184,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (device === "touch") {
       touchPointsRef.current.set(e.pointerId, screen);
       const count = touchPointsRef.current.size;
-      if (count === 1 || !touchTapRef.current) {
-        const starts = new Map<number, Vec2>();
-        starts.set(e.pointerId, screen);
-        touchTapRef.current = { startTime: performance.now(), maxCount: count, moved: false, starts };
-      } else {
-        touchTapRef.current.maxCount = Math.max(touchTapRef.current.maxCount, count);
-        touchTapRef.current.starts.set(e.pointerId, screen);
-      }
+      touchTapRef.current = registerTouchDown(
+        touchTapRef.current,
+        e.pointerId,
+        screen,
+        touchPointsRef.current,
+        performance.now()
+      );
       if (count >= 2) {
         if (count >= 3) {
           pinchRef.current = null;
@@ -2285,7 +2293,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
-    if (e.button !== 0) return;
+    const isPenEraser = isPenEraserEvent(e);
+    penEraserActiveRef.current = isPenEraser;
+    if (e.button !== 0 && !isPenEraser) return;
 
     const vp = currentViewport();
     const rawWorld = screenToWorld(screen, vp);
@@ -2317,31 +2327,39 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         }
       }
 
-      // Eyedropper (I) or Alt-hold temporary Eyedropper on Brush / Fill
+      // Eyedropper (I) or Alt-hold temporary Eyedropper on Brush / Fill (Unified: vectors, gradients & bitmaps)
       const isAltTempEyedropper =
+        !isPenEraser &&
         (e.altKey || modsRef.current.alt) &&
         (s.activeBitmapTool === "bitmap-brush" || s.activeBitmapTool === "bitmap-fill");
-      if (s.activeBitmapTool === "bitmap-eyedropper" || isAltTempEyedropper) {
-        const comp = getNotebookCompositeCanvas(nb);
-        if (comp) {
-          const cctx = comp.getContext("2d");
-          if (cctx) {
-            const imgData = cctx.getImageData(0, 0, comp.width, comp.height);
-            const sampled = samplePixelRgba(imgData.data, comp.width, comp.height, pxPt.x, pxPt.y);
-            if (sampled.alpha > 0) {
-              s.setBitmapForegroundColor(sampled.hex);
-              s.setStatusMessage(`Sampled ${sampled.hex.toUpperCase()} from notebook`);
-              s.showBitmapHud(`Sampled ${sampled.hex.toUpperCase()}`);
-            } else {
-              s.setStatusMessage("Sampled transparent pixel");
-            }
-          }
+      if (!isPenEraser && (s.activeBitmapTool === "bitmap-eyedropper" || isAltTempEyedropper)) {
+        const activeOnly = s.bitmapEyedropperScope === "notebook" || e.shiftKey;
+        const sampled = sampleUnifiedColorAtPoint(s.doc, rawWorld, {
+          activeNotebookOnly: activeOnly,
+          activeNotebookId: nb.id
+        });
+        if (sampled && sampled.alpha > 0) {
+          s.setBitmapForegroundColor(sampled.hex);
+          const srcLabel =
+            sampled.source === "bitmap"
+              ? "bitmap"
+              : sampled.source === "vector-gradient"
+                ? "gradient"
+                : sampled.source === "vector-mesh"
+                  ? "mesh"
+                  : sampled.source === "artboard"
+                    ? "artboard"
+                    : "vector";
+          s.setStatusMessage(`Sampled ${sampled.hex.toUpperCase()} from ${srcLabel}`);
+          s.showBitmapHud(`Sampled ${sampled.hex.toUpperCase()}`);
+        } else {
+          s.setStatusMessage("Sampled transparent pixel");
         }
         return;
       }
 
       // Marquee Select (M)
-      if (s.activeBitmapTool === "bitmap-marquee") {
+      if (!isPenEraser && s.activeBitmapTool === "bitmap-marquee") {
         const mode: "replace" | "add" | "subtract" = e.shiftKey
           ? "add"
           : e.altKey
@@ -2363,7 +2381,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
 
       // Crop Tool (C)
-      if (s.activeBitmapTool === "bitmap-crop") {
+      if (!isPenEraser && s.activeBitmapTool === "bitmap-crop") {
         dragRef.current = {
           kind: "bitmapCrop",
           notebookId: nb.id,
@@ -2377,7 +2395,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
 
       // Lasso Select (L)
-      if (s.activeBitmapTool === "bitmap-lasso") {
+      if (!isPenEraser && s.activeBitmapTool === "bitmap-lasso") {
         const mode: "replace" | "add" | "subtract" = e.shiftKey
           ? "add"
           : e.altKey
@@ -2396,7 +2414,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
 
       // Magic Wand Select (W)
-      if (s.activeBitmapTool === "bitmap-wand") {
+      if (!isPenEraser && s.activeBitmapTool === "bitmap-wand") {
         const mode: "replace" | "add" | "subtract" = e.shiftKey
           ? "add"
           : e.altKey
@@ -2437,7 +2455,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const pointerPressure = device === "pen" ? (e.pressure > 0 ? e.pressure : 0.5) : 1;
       const activeColorHex = s.bitmapForegroundColor || "#111827";
 
-      if (s.activeBitmapTool === "bitmap-fill") {
+      if (!isPenEraser && s.activeBitmapTool === "bitmap-fill") {
         void loadLayerToCanvas(nb, layer).then((workCanvas) => {
           const wctx = workCanvas.getContext("2d");
           if (!wctx) return;
@@ -2462,7 +2480,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
 
       // Bitmap Type (T): open inline text editor at the clicked notebook pixel.
-      if (s.activeBitmapTool === "bitmap-type") {
+      if (!isPenEraser && s.activeBitmapTool === "bitmap-type") {
         const inside =
           pxPt.x >= 0 && pxPt.y >= 0 && pxPt.x <= nb.pixelWidth && pxPt.y <= nb.pixelHeight;
         if (!inside) {
@@ -2478,7 +2496,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         return;
       }
 
-      if (s.activeBitmapTool === "bitmap-move") {
+      if (!isPenEraser && s.activeBitmapTool === "bitmap-move") {
         const handle = hitBitmapManipulateHandle(s, screen, vp);
         if (handle) {
           if (!page.visible || !layer.visible) {
@@ -2605,7 +2623,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
 
       // Clone Stamp (S) & Healing Brush (J)
-      if (s.activeBitmapTool === "bitmap-clone" || s.activeBitmapTool === "bitmap-heal") {
+      if (!isPenEraser && (s.activeBitmapTool === "bitmap-clone" || s.activeBitmapTool === "bitmap-heal")) {
         if (e.altKey) {
           s.setBitmapCloneSource({ x: pxPt.x, y: pxPt.y });
           s.showBitmapHud(`Clone source set (${Math.round(pxPt.x)}, ${Math.round(pxPt.y)})`);
@@ -2677,7 +2695,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
 
       // Retouch Tool (R): Smudge / Blur / Sharpen / Dodge / Burn
-      if (s.activeBitmapTool === "bitmap-retouch") {
+      if (!isPenEraser && s.activeBitmapTool === "bitmap-retouch") {
         void loadLayerToCanvas(nb, layer).then((workCanvas) => {
           const wctx = workCanvas.getContext("2d");
           if (!wctx) return;
@@ -2716,8 +2734,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         return;
       }
 
-      // Brush (B) or Eraser (E) — supports Layer Mask editing when active!
-      const isErase = s.activeBitmapTool === "bitmap-eraser";
+      // Brush (B) or Eraser (E) — also activated automatically by Surface Pen inverted eraser end!
+      const isErase = s.activeBitmapTool === "bitmap-eraser" || isPenEraser;
       const isMaskEdit = s.editingBitmapMaskLayerId === layer.id && layer.maskDataUrl !== undefined;
       const loader = isMaskEdit ? loadLayerMaskToCanvas(nb, layer) : loadLayerToCanvas(nb, layer);
       void loader.then((workCanvas) => {
@@ -2893,20 +2911,20 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     // 2. DIRECT SELECT TOOL (A)
     if (s.activeTool === "directSelect") {
-      handleDirectSelectDown(rawWorld, screen, e.shiftKey || modsRef.current.shift, vp.zoom);
+      handleDirectSelectDown(rawWorld, screen, e.shiftKey || modsRef.current.shift, vp.zoom, e.pointerType);
       return;
     }
 
     // 2b. ANCHOR POINT TOOL (Shift+C)
     if (s.activeTool === "anchorPoint") {
-      handleAnchorPointDown(rawWorld, screen, vp.zoom, false);
+      handleAnchorPointDown(rawWorld, screen, vp.zoom, false, e.pointerType);
       return;
     }
 
     // 3. PEN TOOL (P)
     if (s.activeTool === "pen") {
       if ((e.altKey || modsRef.current.alt) && !penStateRef.current) {
-        if (handleAnchorPointDown(rawWorld, screen, vp.zoom, true)) return;
+        if (handleAnchorPointDown(rawWorld, screen, vp.zoom, true, e.pointerType)) return;
       }
       if (!penStateRef.current && !(e.altKey || modsRef.current.alt)) {
         const hoverAction = detectPenHover(rawWorld, s.doc.paths, vp.zoom);
@@ -3403,6 +3421,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     // Handle active two-finger pinch/pan
     if (pointerType === "touch" && touchPointsRef.current.has(pointerId)) {
       touchPointsRef.current.set(pointerId, screen);
+      registerTouchMove(touchTapRef.current, pointerId, screen, touchPointsRef.current);
       if (touchPointsRef.current.size === 2 && pinchRef.current) {
         const pts = Array.from(touchPointsRef.current.values());
         const curDist = Math.max(10, dist(pts[0], pts[1]));
@@ -3445,19 +3464,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const isLoupe =
         s.activeBitmapTool === "bitmap-eyedropper" ||
         (mods.alt && (s.activeBitmapTool === "bitmap-brush" || s.activeBitmapTool === "bitmap-fill"));
-      if (isLoupe && s.activeBitmapNotebook && s.activeBitmapNotebookPath) {
-        const comp = getNotebookCompositeCanvas(s.activeBitmapNotebook);
-        if (comp) {
-          const cctx = comp.getContext("2d");
-          if (cctx) {
-            const pxPt = worldToNotebookPixel(s.activeBitmapNotebookPath, s.activeBitmapNotebook, rawWorld);
-            const sx = Math.max(0, Math.min(comp.width - 1, Math.floor(pxPt.x)));
-            const sy = Math.max(0, Math.min(comp.height - 1, Math.floor(pxPt.y)));
-            const px = cctx.getImageData(sx, sy, 1, 1).data;
-            const sObj = samplePixelRgba(px, 1, 1, 0, 0);
-            sampledHex = sObj.hex;
-            sampledAlpha = sObj.alpha;
-          }
+      if (isLoupe && s.activeBitmapNotebook) {
+        const sampled = sampleUnifiedColorAtPoint(s.doc, rawWorld, {
+          activeNotebookOnly: s.bitmapEyedropperScope === "notebook" || mods.shift,
+          activeNotebookId: s.activeBitmapNotebook.id
+        });
+        if (sampled) {
+          sampledHex = sampled.hex;
+          sampledAlpha = sampled.alpha;
         }
       }
       setBitmapCursor({ x: screen.x, y: screen.y, visible: true, sampledHex, sampledAlpha });
@@ -4292,18 +4306,20 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       if (touchPointsRef.current.size === 0 && touchTapRef.current) {
         const tap = touchTapRef.current;
         touchTapRef.current = null;
-        const elapsed = performance.now() - tap.startTime;
-        if (!tap.moved && elapsed <= 340) {
-          if (tap.maxCount === 2) {
-            s.undo();
-            s.setStatusMessage("Undo (two-finger tap)");
-            return;
-          }
-          if (tap.maxCount === 3) {
-            s.redo();
-            s.setStatusMessage("Redo (three-finger tap)");
-            return;
-          }
+        const now = performance.now();
+        if (tap.maxCount >= 2) {
+          suppressContextMenuUntilRef.current = now + CONTEXT_MENU_SUPPRESS_MS;
+        }
+        const action = classifyMultiTouchTap(tap, now, s.twoFingerTapUndo);
+        if (action === "undo") {
+          s.undo();
+          s.setStatusMessage("Undo (two-finger tap)");
+          return;
+        }
+        if (action === "redo") {
+          s.redo();
+          s.setStatusMessage("Redo (three-finger tap)");
+          return;
         }
       }
       if (wasPinching) {
@@ -4312,6 +4328,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
     }
 
+    penEraserActiveRef.current = false;
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) {
@@ -4321,6 +4338,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     if (drag.kind === "bitmapPaint") {
       const dataUrl = drag.canvas.toDataURL("image/png");
+      primeBitmapLayerCache(dataUrl, drag.canvas, drag.isMask ? drag.layerId + ":mask" : drag.layerId);
       setLiveBitmapLayerOverride(null);
       if (drag.isMask) {
         s.commitBitmapLayerMask(drag.notebookId, drag.layerId, dataUrl, "Painted layer mask");
@@ -4380,6 +4398,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     if (drag.kind === "bitmapClone") {
       const dataUrl = drag.canvas.toDataURL("image/png");
+      primeBitmapLayerCache(dataUrl, drag.canvas, drag.layerId);
       setLiveBitmapLayerOverride(null);
       s.commitBitmapLayerImage(
         drag.notebookId,
@@ -4393,6 +4412,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     if (drag.kind === "bitmapRetouch") {
       const dataUrl = drag.canvas.toDataURL("image/png");
+      primeBitmapLayerCache(dataUrl, drag.canvas, drag.layerId);
       setLiveBitmapLayerOverride(null);
       s.commitBitmapLayerImage(
         drag.notebookId,
@@ -4427,8 +4447,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
 
     if (drag.kind === "bitmapManipulate") {
-      setLiveBitmapLayerOverride(null);
-      manipulatePreviewRef.current = null;
       const t = drag.transform;
       const changed =
         drag.moved &&
@@ -4437,11 +4455,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           Math.abs(t.scaleX - 1) > 1e-6 ||
           Math.abs(t.scaleY - 1) > 1e-6 ||
           Math.abs(t.rotationRad) > 1e-9);
+      const manipDataUrl = changed ? drag.canvas.toDataURL("image/png") : "";
+      if (changed && manipDataUrl) {
+        primeBitmapLayerCache(manipDataUrl, drag.canvas, drag.layerId);
+      }
+      setLiveBitmapLayerOverride(null);
+      manipulatePreviewRef.current = null;
       if (changed) {
         s.commitBitmapLayerImage(
           drag.notebookId,
           drag.layerId,
-          drag.canvas.toDataURL("image/png"),
+          manipDataUrl,
           drag.handle === "rotate"
             ? `Rotated ${drag.selectionMask ? "selected pixels" : "raster layer"} ${Math.round((t.rotationRad * 180) / Math.PI)}°`
             : `Resized ${drag.selectionMask ? "selected pixels" : "raster layer"}`
@@ -4458,6 +4482,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     if (drag.kind === "bitmapMove") {
       const dataUrl = drag.canvas.toDataURL("image/png");
+      if (drag.lastDx !== 0 || drag.lastDy !== 0) {
+        primeBitmapLayerCache(dataUrl, drag.canvas, drag.layerId);
+      }
       setLiveBitmapLayerOverride(null);
       if (drag.lastDx !== 0 || drag.lastDy !== 0) {
         s.commitBitmapLayerImage(
@@ -4771,6 +4798,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    if (performance.now() < suppressContextMenuUntilRef.current) {
+      return;
+    }
     const s = storeRef.current;
     refreshRect();
     if (s.studioMode === "bitmap") {
@@ -5138,7 +5168,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         const isAltLoupe =
           altHeld &&
           (store.activeBitmapTool === "bitmap-brush" || store.activeBitmapTool === "bitmap-fill");
-        const effectiveTool = isAltLoupe ? "bitmap-eyedropper" : store.activeBitmapTool;
+        const effectiveTool = penEraserActiveRef.current
+          ? "bitmap-eraser"
+          : isAltLoupe
+            ? "bitmap-eyedropper"
+            : store.activeBitmapTool;
         const activeColor = store.bitmapForegroundColor || "#111827";
 
         if (effectiveTool === "bitmap-eyedropper") {
